@@ -34,7 +34,7 @@ canvas{display:block;width:100%;height:auto;touch-action:manipulation}
 .seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px;margin:4px 0 14px}
 .seg button,.tabs button{border:0;background:transparent;color:var(--muted);font:600 15px Barlow,sans-serif;padding:9px 4px;border-radius:5px;cursor:pointer}
 .seg button[aria-pressed=true],.tabs button[aria-pressed=true]{background:var(--ink);color:var(--surface)}
-.tabs{display:grid;grid-template-columns:repeat(4,1fr);gap:4px;margin:14px 0 6px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px}
+.tabs{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin:14px 0 6px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px}
 .readout{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin:12px 0 14px;min-height:84px}
 #big{font:700 84px/.9 'Barlow Condensed','Arial Narrow',sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
 #big.live{color:var(--laser)}
@@ -64,6 +64,7 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
 .settle p{margin:0 0 12px}
 #diag{font:12px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;max-height:260px;overflow:auto;margin:10px 0 0}
 #err{display:none;background:var(--laser);color:#fff;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:14px}
+.seg.rounds{grid-template-columns:repeat(3,1fr);background:var(--surface);margin:6px 0 0}
 .hidden{display:none!important}
 </style>
 </head>
@@ -117,8 +118,11 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
     <div class="tabs" role="group" aria-label="Drill">
       <button data-mode="free" aria-pressed="true">Free</button>
       <button data-mode="reaction" aria-pressed="false">Reaction</button>
-      <button data-mode="par" aria-pressed="false">Par</button>
-      <button data-mode="ladder" aria-pressed="false">Ladder</button>
+    </div>
+    <div class="seg rounds hidden" id="roundsSeg" role="group" aria-label="Rounds">
+      <button data-reps="5" aria-pressed="true">5 rounds</button>
+      <button data-reps="10" aria-pressed="false">10 rounds</button>
+      <button data-reps="20" aria-pressed="false">20 rounds</button>
     </div>
     <div class="readout" aria-live="polite"><div id="big">–</div><div id="sub"></div></div>
     <div class="row">
@@ -139,8 +143,6 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
       <label class="set expoCtl hidden">Camera brightness <output class="expoOut">0</output>
         <input type="range" class="expoIn" min="-2" max="2" step="0.1" value="0"></label>
       <p class="note expoCtl hidden">Darker makes the laser dot stand out against a glowing box or white paper, at the cost of a dimmer picture.</p>
-      <label class="set">Reps per reaction drill <output id="repsOut">5</output>
-        <input type="range" id="reps" min="3" max="10" value="5"></label>
       <label class="set">Time to reset your trigger <output id="resetOut">4s</output>
         <input type="range" id="reset" min="2" max="10" value="4"></label>
       <label class="chk"><input type="checkbox" id="feed"> Show the cropped camera view instead of the drawn target</label>
@@ -222,9 +224,9 @@ const beep = () => tone(1900, 0.16);
 const blip = ok => ok ? (tone(1200, 0.06, 0, 0.18), tone(1600, 0.08, 0.08, 0.18)) : tone(300, 0.22, 0, 0.2);
 
 /* ---------- Target type ---------- */
-document.querySelectorAll('.seg button').forEach(b => b.onclick = () => {
+document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = () => {
   cfg.target = b.dataset.target;
-  document.querySelectorAll('.seg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  document.querySelectorAll('.seg button[data-target]').forEach(x => x.setAttribute('aria-pressed', x === b));
   document.querySelectorAll('.boxOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'box'));
 });
 
@@ -331,7 +333,7 @@ $('testBtn').onclick = () => {
   $('setup').classList.add('hidden'); view.classList.remove('hidden'); $('range').classList.remove('hidden');
   $('recalBtn').classList.add('hidden'); $('refindBtn').classList.add('hidden');
   $('hint').classList.remove('hidden');
-  $('hint').textContent = cfg.target === 'box' ? 'Test mode: tap the center to simulate a light-box hit, or elsewhere for a miss.' : 'Test mode: tap the target to simulate a hit.';
+  $('hint').textContent = cfg.target === 'box' ? 'Test mode: tap the center to simulate a hit, or elsewhere for a miss.' : 'Test mode: tap the target to simulate a hit.';
   $('status').textContent = 'Test mode';
   selectMode(G.mode); render();
 };
@@ -680,14 +682,12 @@ view.addEventListener('pointerdown', e => {
   else onHit(x, y, performance.now(), null);
 });
 
-// boxHit: null = paper target, true = light box registered it, false = laser seen but box didn't register.
+// boxHit: null = paper target (any dot counts), true = light box registered it, false = laser seen but box didn't register.
 function onHit(x, y, t, boxHit, posUnknown) {
-  const d = Math.hypot(x - S / 2, y - S / 2) / (S / 2);
-  let score = d >= 1 ? 0 : 10 - Math.floor(d * 10);
-  if (boxHit === true) score = 10;
-  else if (boxHit === false) score = Math.min(score, 9);
-  if (boxHit === true && !posUnknown && d > 0.1) { x = S / 2 + (x - S / 2) * 0.1 / d; y = S / 2 + (y - S / 2) * 0.1 / d; }
-  handleHit({ x, y, score, t, box: boxHit, posUnknown });
+  const hit = boxHit !== false;
+  const d = Math.hypot(x - S / 2, y - S / 2);
+  if (boxHit === true && (posUnknown || d > S * 0.05)) { x = S / 2; y = S / 2; }
+  handleHit({ x, y, hit, t });
   render();
 }
 
@@ -704,12 +704,9 @@ function render() {
     c.globalAlpha = 1;
   } else if (box) {
     c.fillStyle = col.box; c.fillRect(0, 0, W, W);
-    c.lineWidth = 1.5; c.strokeStyle = col['box-ink'];
-    for (let n = 1; n <= 10; n++) { c.beginPath(); c.arc(cx, cx, n / 10 * R - 0.75, 0, Math.PI * 2); c.stroke(); }
     c.fillStyle = flip.state === 1 ? '#E0322A' : flip.state === -1 ? '#2FBF5B' : col['box-ink'];
-    c.beginPath(); c.arc(cx, cx, 0.1 * R, 0, Math.PI * 2); c.fill();
-    c.font = '600 16px Barlow, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillStyle = col['box-ink'];
-    for (let s = 1; s <= 9; s++) { const r = (10.5 - s) / 10 * R; c.fillText(s, cx + r, cx); c.fillText(s, cx - r, cx); }
+    c.globalAlpha = 0.35; c.beginPath(); c.arc(cx, cx, 0.94 * R, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
+    c.fillStyle = col.box; c.beginPath(); c.arc(cx, cx, 0.1 * R, 0, Math.PI * 2); c.fill();
   } else {
     c.fillStyle = col.paper; c.fillRect(0, 0, W, W);
     c.fillStyle = col['paper-ink']; c.beginPath(); c.arc(cx, cx, 0.4 * R, 0, Math.PI * 2); c.fill();
@@ -726,13 +723,9 @@ function render() {
       c.fillText(s, cx + r, cx); c.fillText(s, cx - r, cx);
     }
   }
-  if (G.phase === 'ladder') {
-    c.strokeStyle = col.ok; c.lineWidth = 5;
-    c.beginPath(); c.arc(cx, cx, (11 - G.rung) / 10 * R, 0, Math.PI * 2); c.stroke();
-  }
   hits.forEach((h, i) => {
     const latest = i === hits.length - 1;
-    c.globalAlpha = latest ? 1 : 0.55; c.fillStyle = h.box ? col.ok : col.laser;
+    c.globalAlpha = latest ? 1 : 0.55; c.fillStyle = h.hit ? col.ok : col.laser;
     c.beginPath(); c.arc(h.x * k, h.y * k, latest ? 11 : 6, 0, Math.PI * 2); c.fill();
     c.globalAlpha = 1;
     if (latest) { c.lineWidth = 3; c.strokeStyle = '#fff'; c.stroke(); }
@@ -741,12 +734,10 @@ function render() {
 
 /* ---------- Drills ---------- */
 const DESC = {
-  free: 'Fire when ready. Each hit is scored 1 to 10.',
-  reaction: 'Fire on the beep. Timed from beep to hit.',
-  par: 'Hit 7 or better before par. Par drops 0.1s each pass. Three fails ends it.',
-  ladder: 'Hit ring 5, then 6, up to 10. Three misses on one ring ends it.'
+  free: 'Fire when ready. Hits are counted.',
+  reaction: 'Fire on the beep. Timed from beep to hit.'
 };
-const G = { mode: 'free', phase: 'idle', reps: [], timers: [], beepAt: 0, par: 1.5, bestPar: null, strikes: 0, rung: 5, rungMiss: 0, scores: [] };
+const G = { mode: 'free', phase: 'idle', reps: [], timers: [], beepAt: 0, shots: 0, hitN: 0 };
 const running = () => !['idle', 'done'].includes(G.phase);
 
 function clearTimers() { G.timers.forEach(id => { clearTimeout(id); clearInterval(id); }); G.timers = []; }
@@ -757,25 +748,33 @@ function logLine(a, b) {
   const li = document.createElement('li'), s1 = document.createElement('span'), s2 = document.createElement('span');
   s1.textContent = a; s2.textContent = b; li.append(s1, s2); $('log').prepend(li);
 }
-const ringText = (s, h) => h && h.box ? 'in the hole' : s ? `ring ${s}` : 'off target';
 
 document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { if (!running()) selectMode(b.dataset.mode); });
+document.querySelectorAll('#roundsSeg button').forEach(b => b.onclick = () => {
+  if (running()) return;
+  cfg.reps = +b.dataset.reps;
+  document.querySelectorAll('#roundsSeg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  setSub(`${DESC.reaction} ${cfg.reps} rounds.`);
+});
 function selectMode(m) {
   G.mode = m; G.phase = 'idle'; hits = [];
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
-  setBig('–'); setSub(DESC[m]); $('log').replaceChildren(); render();
+  $('roundsSeg').classList.toggle('hidden', m !== 'reaction');
+  setBig('–'); setSub(m === 'reaction' ? `${DESC.reaction} ${cfg.reps} rounds.` : DESC[m]); $('log').replaceChildren(); render();
 }
-function lockTabs(on) { document.querySelectorAll('.tabs button').forEach(b => b.disabled = on && b.dataset.mode !== G.mode); }
+function lockTabs(on) {
+  document.querySelectorAll('.tabs button').forEach(b => b.disabled = on && b.dataset.mode !== G.mode);
+  document.querySelectorAll('#roundsSeg button').forEach(b => b.disabled = on);
+}
 
 $('goBtn').onclick = () => running() ? finish() : startDrill();
 
 function startDrill() {
   ensureAudio(); clearTimers();
   hits = []; $('log').replaceChildren();
-  Object.assign(G, { reps: [], strikes: 0, par: 1.5, bestPar: null, rung: 5, rungMiss: 0, scores: [] });
+  Object.assign(G, { reps: [], shots: 0, hitN: 0 });
   $('goBtn').textContent = 'Stop'; lockTabs(true);
   if (G.mode === 'free') { G.phase = 'free'; setBig('0'); setSub('No shots yet. Fire when ready.'); }
-  else if (G.mode === 'ladder') { G.phase = 'ladder'; setBig('5'); setSub('Hit ring 5 or better.'); }
   else nextRep();
   render();
 }
@@ -783,7 +782,7 @@ function startDrill() {
 function nextRep() {
   clearTimers();
   G.phase = 'waiting'; setBig('Ready');
-  setSub(G.mode === 'par' ? `Par ${G.par.toFixed(2)}s. Wait for the beep.` : `Rep ${G.reps.length + 1} of ${cfg.reps}. Wait for the beep.`);
+  setSub(`Round ${G.reps.length + 1} of ${cfg.reps}. Wait for the beep.`);
   later(() => {
     beep(); G.beepAt = performance.now(); G.phase = 'live'; setSub('Fire.');
     const run = () => { if (G.phase !== 'live') return; setBig(((performance.now() - G.beepAt) / 1000).toFixed(2), true); requestAnimationFrame(run); };
@@ -793,53 +792,31 @@ function nextRep() {
 }
 
 function handleHit(h) {
-  if (!['idle', 'free', 'ladder', 'waiting', 'live'].includes(G.phase)) return;  // ignore while resetting
+  if (!['idle', 'free', 'waiting', 'live'].includes(G.phase)) return;  // ignore while resetting
   hits.push(h); if (hits.length > 40) hits.shift();
   switch (G.phase) {
-    case 'idle': setSub(`Sighting hit, ${ringText(h.score, h)}.`); break;
+    case 'idle': setSub(h.hit ? 'Sighting shot: hit.' : 'Sighting shot: laser seen, but the box did not register a hit.'); break;
     case 'free': {
-      G.scores.push(h.score); blip(h.score > 0);
-      setBig(String(h.score));
-      const avg = G.scores.reduce((a, b) => a + b, 0) / G.scores.length;
-      setSub(`${G.scores.length} shot${G.scores.length > 1 ? 's' : ''}, average ${avg.toFixed(1)}.`);
-      logLine(`Shot ${G.scores.length}`, h.box ? '10, in the hole' : h.score ? String(h.score) : 'Off target');
+      G.shots++; if (h.hit) G.hitN++; blip(h.hit);
+      setBig(String(G.hitN));
+      setSub(`${G.hitN} hit${G.hitN === 1 ? '' : 's'}${G.shots > G.hitN ? ` of ${G.shots} shots` : ''}.`);
+      logLine(`Shot ${G.shots}`, h.hit ? 'Hit' : 'Miss');
       break;
     }
-    case 'ladder':
-      if (h.score >= G.rung) {
-        logLine(`Ring ${G.rung}`, `Hit ${h.score}`); blip(true);
-        G.rung++; G.rungMiss = 0;
-        if (G.rung > 10) return finish();
-      } else {
-        G.rungMiss++; blip(false);
-        logLine(`Ring ${G.rung}`, `${h.score ? 'Hit ' + h.score : 'Off target'}, miss ${G.rungMiss} of 3`);
-        if (G.rungMiss >= 3) return finish();
-      }
-      setBig(String(G.rung)); setSub(`Hit ring ${G.rung} or better.`);
-      break;
     case 'waiting': recordRep({ early: true }); break;
-    case 'live': recordRep({ time: (h.t - G.beepAt) / 1000, score: h.score, h }); break;
+    case 'live': recordRep({ time: (h.t - G.beepAt) / 1000, hit: h.hit }); break;
   }
 }
 
 function recordRep(r) {
   clearTimers(); G.phase = 'result'; G.reps.push(r);
-  const shown = r.early ? 'Early' : r.miss ? 'No hit' : r.time.toFixed(2);
-  setBig(shown);
-  const detail = r.early ? 'Fired before the beep' : r.miss ? 'No hit within 5s' : `${r.time.toFixed(2)}s, ${ringText(r.score, r.h)}`;
-  if (G.mode === 'reaction') {
-    blip(!r.early && !r.miss && r.score > 0);
-    logLine(`Rep ${G.reps.length}`, detail);
-    if (G.reps.length >= cfg.reps) return finish();
-  } else {
-    const pass = !r.early && !r.miss && r.time <= G.par && r.score >= 7;
-    blip(pass);
-    logLine(`Par ${G.par.toFixed(2)}s`, `${detail}, ${pass ? 'pass' : 'fail'}`);
-    if (pass) { G.bestPar = G.par; G.par = Math.max(0.3, +(G.par - 0.1).toFixed(2)); }
-    else if (++G.strikes >= 3) return finish();
-  }
+  const good = r.time != null && r.hit;
+  setBig(r.early ? 'Early' : r.miss ? 'No shot' : r.time.toFixed(2));
+  blip(good);
+  logLine(`Round ${G.reps.length}`, r.early ? 'Fired before the beep' : r.miss ? 'No shot within 5s' : `${r.time.toFixed(2)}s, ${r.hit ? 'hit' : 'miss'}`);
+  if (G.reps.length >= cfg.reps) return finish();
   const end = performance.now() + cfg.resetMs;
-  const upd = () => setSub(`Reset your trigger. Next rep in ${Math.max(1, Math.ceil((end - performance.now()) / 1000))}s.`);
+  const upd = () => setSub(`Reset your trigger. Next round in ${Math.max(1, Math.ceil((end - performance.now()) / 1000))}s.`);
   upd(); G.timers.push(setInterval(upd, 250));
   later(nextRep, cfg.resetMs);
 }
@@ -848,27 +825,18 @@ function finish() {
   clearTimers();
   const s = { mode: G.mode, at: Date.now() };
   if (G.mode === 'free') {
-    const n = G.scores.length, avg = n ? G.scores.reduce((a, b) => a + b, 0) / n : 0;
-    Object.assign(s, { shots: n, avg: +avg.toFixed(2) });
-    setBig(n ? avg.toFixed(1) : '–'); setSub(n ? `Average over ${n} shots.` : 'No shots recorded.');
-    if (!n) s.skip = true;
-  } else if (G.mode === 'reaction') {
-    const t = G.reps.filter(r => r.time != null).map(r => r.time);
-    const fouls = G.reps.length - t.length;
-    const avg = t.length ? t.reduce((a, b) => a + b, 0) / t.length : null;
-    Object.assign(s, { reps: G.reps.length, avg: avg && +avg.toFixed(3), best: t.length ? +Math.min(...t).toFixed(3) : null, fouls });
-    setBig(avg ? avg.toFixed(2) : '–');
-    setSub(avg ? `Average of ${t.length} timed reps. Best ${Math.min(...t).toFixed(2)}s.${fouls ? ` ${fouls} early or missed.` : ''}` : 'No timed reps recorded.');
-    if (!G.reps.length) s.skip = true;
-  } else if (G.mode === 'par') {
-    Object.assign(s, { reps: G.reps.length, bestPar: G.bestPar });
-    setBig(G.bestPar ? G.bestPar.toFixed(2) : '–');
-    setSub(G.bestPar ? `Best par passed over ${G.reps.length} reps.` : 'No par passed this time.');
-    if (!G.reps.length) s.skip = true;
+    Object.assign(s, { shots: G.shots, hits: G.hitN });
+    setBig(G.shots ? String(G.hitN) : '–');
+    setSub(G.shots ? `${G.hitN} of ${G.shots} shots hit.` : 'No shots recorded.');
+    if (!G.shots) s.skip = true;
   } else {
-    const done = G.rung > 10;
-    Object.assign(s, { reached: Math.min(G.rung, 10), cleared: done });
-    setBig(done ? '10' : String(G.rung)); setSub(done ? 'Cleared every ring.' : `Stopped at ring ${G.rung}.`);
+    const t = G.reps.filter(r => r.time != null && r.hit).map(r => r.time);
+    const other = G.reps.length - t.length;
+    const avg = t.length ? t.reduce((a, b) => a + b, 0) / t.length : null;
+    Object.assign(s, { reps: G.reps.length, hits: t.length, avg: avg && +avg.toFixed(3), best: t.length ? +Math.min(...t).toFixed(3) : null });
+    setBig(avg ? avg.toFixed(2) : '–');
+    setSub(avg ? `Average of ${t.length} hits over ${G.reps.length} rounds. Best ${Math.min(...t).toFixed(2)}s.${other ? ` ${other} early, missed or no shot.` : ''}` : 'No timed hits recorded.');
+    if (!G.reps.length) s.skip = true;
   }
   G.phase = 'done'; $('goBtn').textContent = 'Start drill'; lockTabs(false);
   if (!s.skip) saveSession(s);
@@ -878,7 +846,6 @@ function finish() {
 /* ---------- Settings ---------- */
 $('thr').oninput = e => { cfg.thr = +e.target.value; $('thrOut').textContent = cfg.thr; };
 $('flip').oninput = e => { cfg.flipThr = +e.target.value; $('flipOut').textContent = cfg.flipThr.toFixed(2); };
-$('reps').oninput = e => { cfg.reps = +e.target.value; $('repsOut').textContent = cfg.reps; };
 $('reset').oninput = e => { cfg.resetMs = e.target.value * 1000; $('resetOut').textContent = e.target.value + 's'; };
 $('feed').onchange = e => { cfg.feed = e.target.checked; render(); };
 $('debug').onchange = e => { cfg.debug = e.target.checked; render(); };
@@ -886,12 +853,11 @@ $('tap').onchange = e => { cfg.tap = e.target.checked; };
 
 /* ---------- History (numbers only) ---------- */
 let history = [], canSave = true;
-const MODE_NAME = { free: 'Free', reaction: 'Reaction', par: 'Par', ladder: 'Ladder' };
+const MODE_NAME = { free: 'Free', reaction: 'Reaction' };
 function summary(s) {
-  if (s.mode === 'free') return `${s.shots} shots, average ${s.avg.toFixed(1)}`;
-  if (s.mode === 'reaction') return s.avg ? `Average ${s.avg.toFixed(2)}s, best ${s.best.toFixed(2)}s` : 'No timed reps';
-  if (s.mode === 'par') return s.bestPar ? `Best par ${s.bestPar.toFixed(2)}s` : 'No par passed';
-  return s.cleared ? 'Cleared all rings' : `Reached ring ${s.reached}`;
+  if (s.mode === 'free') return `${s.hits ?? 0} of ${s.shots} hits`;
+  if (s.mode === 'reaction') return s.avg ? `${s.reps} rounds, average ${s.avg.toFixed(2)}s, best ${s.best.toFixed(2)}s` : `${s.reps} rounds, no timed hits`;
+  return '';
 }
 function renderHistory() {
   const ul = $('hist'); ul.replaceChildren();
