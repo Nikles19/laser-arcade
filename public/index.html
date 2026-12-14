@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Dry Fire Coach</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#17202B">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dry Fire">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;700&display=swap" rel="stylesheet">
 <style>
@@ -891,6 +898,9 @@ $('clearHist').onclick = async () => {
 };
 loadHistory();
 logd(`ready, ${navigator.userAgent}`);
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').then(() => logd('offline support on'), e => logd('service worker failed ' + e.message));
+}
 </script>
 </body>
 </html>
