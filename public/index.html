@@ -1,0 +1,1134 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dry Fire Coach</title>
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#17202B">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Dry Fire">
+<link rel="icon" href="icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#E6E9EC; --surface:#F5F6F7; --ink:#17202B; --muted:#56616D; --line:#C3CAD1;
+  --laser:#C8221B; --ok:#2B7A4B; --paper:#EDE8D8; --paper-ink:#1D1D1B; --box:#22272E; --box-ink:#5B6572;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    --bg:#11161C; --surface:#1A222B; --ink:#E4E9EE; --muted:#93A0AD; --line:#2E3946;
+    --laser:#FF4D40; --ok:#52C785; --paper:#D9D3C1; --paper-ink:#1D1D1B; --box:#0B0E12; --box-ink:#46505C;
+    color-scheme:dark;
+  }
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 Barlow,system-ui,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px 16px 56px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:12px}
+h1{font:700 28px/1 'Barlow Condensed','Arial Narrow',sans-serif;margin:0}
+.status{font-size:13px;color:var(--muted);text-align:right}
+.stage{background:var(--surface);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+canvas{display:block;width:100%;height:auto;touch-action:manipulation}
+#src{touch-action:none}
+.hint{padding:10px 12px;font-size:14px;color:var(--muted);border-top:1px solid var(--line)}
+.setup{padding:22px 18px}
+.setup p{margin:0 0 14px}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px;margin:4px 0 14px}
+.seg button,.tabs button{border:0;background:transparent;color:var(--muted);font:600 15px Barlow,sans-serif;padding:9px 4px;border-radius:5px;cursor:pointer}
+.seg button[aria-pressed=true],.tabs button[aria-pressed=true]{background:var(--ink);color:var(--surface)}
+.tabs{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;margin:14px 0 6px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px}
+.readout{display:flex;align-items:flex-end;justify-content:space-between;gap:14px;margin:12px 0 14px;min-height:84px}
+#big{font:700 84px/.9 'Barlow Condensed','Arial Narrow',sans-serif;font-variant-numeric:tabular-nums;white-space:nowrap}
+#big.live{color:var(--laser)}
+#sub{font-size:15px;color:var(--muted);text-align:right;max-width:58%}
+.row{display:flex;gap:8px;flex-wrap:wrap}
+.grow{flex:1}
+.btn{font:600 16px Barlow,sans-serif;padding:12px 18px;border-radius:8px;border:1px solid var(--ink);background:var(--ink);color:var(--surface);cursor:pointer}
+.btn.ghost{background:transparent;color:var(--ink);border-color:var(--line)}
+.btn.sm{padding:8px 12px;font-size:14px}
+.btn[aria-pressed=true]{background:var(--laser);border-color:var(--laser);color:#fff}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:3px solid var(--laser);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.log{list-style:none;margin:14px 0 0;padding:0;border-top:1px solid var(--line)}
+.log li{display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+.log li span:last-child{color:var(--muted);text-align:right}
+details{margin-top:20px;border-top:1px solid var(--line);padding-top:10px}
+summary{font:700 19px 'Barlow Condensed','Arial Narrow',sans-serif;cursor:pointer}
+label.set{display:grid;grid-template-columns:1fr auto;gap:4px 10px;align-items:center;margin:14px 0 4px;font-size:15px}
+label.set input{grid-column:1/-1;width:100%;accent-color:var(--laser)}
+label.chk{display:flex;gap:8px;align-items:center;margin:12px 0;font-size:15px}
+label.chk input{accent-color:var(--laser);width:18px;height:18px}
+.note{font-size:13px;color:var(--muted);margin:4px 0 0}
+.bar{display:grid;grid-template-columns:auto 1fr;gap:6px 12px;align-items:center;padding:10px 12px;border-top:1px solid var(--line);font-size:15px}
+.bar input{width:100%;accent-color:var(--laser)}
+.bar .row{grid-column:1/-1}
+.settle{padding:16px 14px;border-top:1px solid var(--line)}
+.settle p{margin:0 0 12px}
+#diag{font:12px/1.35 ui-monospace,Menlo,monospace;white-space:pre-wrap;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px;max-height:260px;overflow:auto;margin:10px 0 0}
+#err{display:none;background:var(--laser);color:#fff;padding:8px 12px;border-radius:8px;margin-bottom:10px;font-size:14px}
+.seg.rounds{grid-template-columns:repeat(3,1fr);background:var(--surface);margin:6px 0 0}
+.hidden{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Dry Fire Coach</h1>
+    <span class="status" id="status">Camera off</span>
+  </header>
+  <div id="err" role="alert"></div>
+
+  <div class="stage">
+    <div id="setup" class="setup">
+      <p>Target type</p>
+      <div class="seg" role="group" aria-label="Target type">
+        <button data-target="box" aria-pressed="true">ROTSGNEE light box</button>
+        <button data-target="paper" aria-pressed="false">Paper target</button>
+      </div>
+      <p>Point the phone at the target and start the camera. You can mark the target while holding the phone; after marking, set it down and the app finds the target again.</p>
+      <p class="note">After marking, the app reads only the target area, except for one wider look right after you set the phone down (and when you tap Re-find). No images are saved. The app keeps hit positions and times only.</p>
+      <div class="row" style="margin-top:16px">
+        <button class="btn grow" id="camBtn">Start camera</button>
+        <button class="btn ghost" id="testBtn">Try without camera</button>
+      </div>
+      <p class="note" id="camErr"></p>
+    </div>
+    <canvas id="src" class="hidden"></canvas>
+    <div id="markBar" class="bar hidden">
+      <label for="zoom">Zoom <output id="zoomOut">1.0×</output></label>
+      <input type="range" id="zoom" min="1" max="4" step="0.1" value="1">
+      <label for="expo" class="expoCtl hidden">Brightness <output class="expoOut">0</output></label>
+      <input type="range" id="expo" class="expoIn expoCtl hidden" min="-2" max="2" step="0.1" value="0">
+      <div class="row">
+        <button class="btn ghost sm" id="freezeBtn" aria-pressed="false">Freeze image</button>
+        <button class="btn ghost sm" id="focusBtn">Refocus</button>
+        <button class="btn ghost sm" id="undoBtn">Undo corner</button>
+      </div>
+    </div>
+    <div id="settle" class="settle hidden">
+      <p id="settleMsg">Set the phone down where it will sit. When it's still, the app finds the target again.</p>
+      <div class="row">
+        <button class="btn grow" id="findNow">Phone is set, find target</button>
+        <button class="btn ghost" id="skipFind">It didn't move</button>
+      </div>
+    </div>
+    <canvas id="view" class="hidden" width="600" height="600" aria-label="Target with your hits"></canvas>
+    <div class="hint hidden" id="hint"></div>
+  </div>
+
+  <div id="range" class="hidden">
+    <div class="tabs" role="group" aria-label="Drill">
+      <button data-mode="free" aria-pressed="true">Free</button>
+      <button data-mode="reaction" aria-pressed="false">Reaction</button>
+    </div>
+    <div class="seg rounds hidden" id="roundsSeg" role="group" aria-label="Rounds">
+      <button data-reps="5" aria-pressed="true">5 rounds</button>
+      <button data-reps="10" aria-pressed="false">10 rounds</button>
+      <button data-reps="20" aria-pressed="false">20 rounds</button>
+    </div>
+    <div class="readout" aria-live="polite"><div id="big">–</div><div id="sub"></div></div>
+    <div class="row">
+      <button class="btn grow" id="goBtn">Start drill</button>
+      <button class="btn ghost" id="refindBtn">Re-find</button>
+      <button class="btn ghost" id="recalBtn">Re-mark</button>
+    </div>
+    <ul class="log" id="log"></ul>
+
+    <details>
+      <summary>Settings</summary>
+      <label class="set">Laser sensitivity <output id="thrOut">170</output>
+        <input type="range" id="thr" min="30" max="220" value="170"></label>
+      <p class="note">Higher catches dimmer flashes but may trigger on glare. Lower it if you see hits you didn't fire.</p>
+      <label class="set boxOnly">Light box color-change threshold <output id="flipOut">0.20</output>
+        <input type="range" id="flip" min="0.05" max="0.6" step="0.01" value="0.2"></label>
+      <p class="note boxOnly">How big a red/green change counts as the box registering a hit. Watch "color" in Diagnostics while you fire to tune it.</p>
+      <label class="set expoCtl hidden">Camera brightness <output class="expoOut">0</output>
+        <input type="range" class="expoIn" min="-2" max="2" step="0.1" value="0"></label>
+      <p class="note expoCtl hidden">Darker makes the laser dot stand out against a glowing box or white paper, at the cost of a dimmer picture.</p>
+      <label class="set">Time to reset your trigger <output id="resetOut">4s</output>
+        <input type="range" id="reset" min="2" max="10" value="4"></label>
+      <label class="chk"><input type="checkbox" id="feed"> Show the cropped camera view instead of the drawn target</label>
+      <label class="chk"><input type="checkbox" id="debug"> Highlight detected pixels while tuning</label>
+      <label class="chk"><input type="checkbox" id="tap"> Tap the target to simulate a hit</label>
+    </details>
+
+    <details>
+      <summary>History</summary>
+      <p class="note" id="histNote"></p>
+      <ul class="log" id="hist"></ul>
+      <button class="btn ghost" id="clearHist" style="margin-top:12px">Clear history</button>
+    </details>
+  </div>
+
+  <details id="diagBox">
+    <summary>Diagnostics</summary>
+    <p class="note">Camera details and detection events. Useful if something isn't working.</p>
+    <pre id="diag"></pre>
+  </details>
+</main>
+
+<script>
+const S = 300;                       // side of the rectified target image, in pixels
+const $ = id => document.getElementById(id);
+const srcCv = $('src'), sctx = srcCv.getContext('2d', { willReadFrequently: true });
+const view = $('view'), vctx = view.getContext('2d');
+const workCv = document.createElement('canvas'); workCv.width = workCv.height = S;
+const wctx = workCv.getContext('2d'); const workImg = wctx.createImageData(S, S);
+const cleanCv = document.createElement('canvas'), cleanCtx = cleanCv.getContext('2d', { willReadFrequently: true });
+
+let video = null, stream = null, track = null, caps = {};
+let corners = [], drag = null, frozen = false;      // corners in video pixels
+let map = null, bbox = null, crop = null, scaleK = 1;
+let win = { x: 0, y: 0, w: 1, h: 1 }, hwZoom = false;
+let cropCv = null, cropCtx = null, tpl = null, markBox = null;
+let bgL = new Float32Array(S * S), bgR = new Float32Array(S * S), bgReady = false, resetBg = false;
+let calibrated = false, testMode = false, lastShotAt = -1e9, pending = null, settling = false;
+let frames = 0, fpsT = performance.now(), colorM = 0, dotQuiet = 0;
+let hits = [];
+const flip = { base: null, count: 0, t0: 0, quietUntil: 0, state: 0 };
+const cfg = { target: 'box', thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
+const mask = new Uint8Array(S * S);
+for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) mask[v * S + u] = Math.hypot(u + .5 - S / 2, v + .5 - S / 2) < S * 0.47 ? 1 : 0;
+let col = {};
+
+/* ---------- Diagnostics ---------- */
+const diagLines = [];
+function logd(msg) {
+  const t = new Date().toLocaleTimeString([], { hour12: false });
+  diagLines.push(`${t}  ${msg}`); if (diagLines.length > 80) diagLines.shift();
+  $('diag').textContent = diagLines.join('\n');
+}
+function showErr(msg) { $('err').textContent = msg; $('err').style.display = 'block'; logd('ERROR ' + msg); }
+window.addEventListener('error', e => showErr(`${e.message} (line ${e.lineno})`));
+window.addEventListener('unhandledrejection', e => showErr(String(e.reason && (e.reason.message || e.reason))));
+
+function readColors() {
+  const cs = getComputedStyle(document.documentElement);
+  ['laser', 'ok', 'paper', 'paper-ink', 'ink', 'box', 'box-ink'].forEach(k => col[k] = cs.getPropertyValue('--' + k).trim());
+}
+readColors();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { readColors(); render(); });
+
+/* ---------- Audio ---------- */
+let actx = null;
+function ensureAudio() {
+  if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} }
+  if (actx && actx.state === 'suspended') actx.resume();
+}
+function tone(f, d, when = 0, vol = 0.25) {
+  if (!actx) return;
+  const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime + when;
+  o.type = 'square'; o.frequency.value = f;
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.001, t + d);
+  o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + 0.02);
+}
+const beep = () => tone(1900, 0.16);
+const blip = ok => ok ? (tone(1200, 0.06, 0, 0.18), tone(1600, 0.08, 0.08, 0.18)) : tone(300, 0.22, 0, 0.2);
+
+/* ---------- Target type ---------- */
+document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = () => {
+  cfg.target = b.dataset.target;
+  document.querySelectorAll('.seg button[data-target]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  document.querySelectorAll('.boxOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'box'));
+});
+
+/* ---------- Camera ---------- */
+const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
+function hintCorner() {
+  if (corners.length >= 4) return;
+  const what = cfg.target === 'box' ? "the light box's lit face" : "the target's outer ring";
+  const lead = corners.length ? '' : `Zoom until the target fills most of the view. Freeze the image if it's shaky. Then press and drag to `;
+  $('hint').textContent = `${lead || 'Press and drag to '}place the ${CORNERS[corners.length]} corner of a square that just encloses ${what} (${corners.length + 1} of 4). Lift your finger to set it.`;
+}
+
+async function setConstraint(c, label) {
+  try { await track.applyConstraints({ advanced: [c] }); logd(`${label}: ok ${JSON.stringify(c)}`); return true; }
+  catch (e) { logd(`${label}: failed ${e.name || ''} ${e.message || ''}`); return false; }
+}
+
+function setupCameraControls() {
+  caps = track.getCapabilities ? track.getCapabilities() : {};
+  const st = track.getSettings ? track.getSettings() : {};
+  logd(`video ${video.videoWidth}x${video.videoHeight}, settings ${JSON.stringify({ w: st.width, h: st.height, fps: st.frameRate, zoom: st.zoom, focus: st.focusMode })}`);
+  logd(`caps zoom ${JSON.stringify(caps.zoom || null)} focusMode ${JSON.stringify(caps.focusMode || null)} pointsOfInterest ${'pointsOfInterest' in caps} exposureComp ${JSON.stringify(caps.exposureCompensation || null)}`);
+
+  const z = $('zoom');
+  if (caps.zoom && caps.zoom.max > caps.zoom.min) {
+    hwZoom = true;
+    z.min = caps.zoom.min; z.max = Math.min(caps.zoom.max, 10); z.step = caps.zoom.step || 0.1;
+    z.value = Math.max(caps.zoom.min, Math.min(+z.max, st.zoom || caps.zoom.min));
+  } else { hwZoom = false; z.min = 1; z.max = 4; z.step = 0.1; z.value = 1; }
+
+  if (caps.focusMode && caps.focusMode.includes('continuous')) setConstraint({ focusMode: 'continuous' }, 'continuous focus');
+  $('focusBtn').classList.toggle('hidden', !(caps.focusMode && caps.focusMode.length));
+
+  if (caps.exposureCompensation && caps.exposureCompensation.max > caps.exposureCompensation.min) {
+    const ec = caps.exposureCompensation;
+    document.querySelectorAll('.expoIn').forEach(i => { i.min = ec.min; i.max = ec.max; i.step = ec.step || 0.1; i.value = st.exposureCompensation || 0; });
+    document.querySelectorAll('.expoOut').forEach(o => o.textContent = (+(st.exposureCompensation || 0)).toFixed(1));
+    document.querySelectorAll('.expoCtl').forEach(x => x.classList.remove('hidden'));
+  }
+  applyZoom(+z.value);
+}
+
+let zoomBusy = Promise.resolve();
+function applyZoom(v) {
+  $('zoomOut').textContent = (+v).toFixed(1) + '×';
+  if (hwZoom) zoomBusy = zoomBusy.then(() => setConstraint({ zoom: +v }, 'zoom')).then(() => setWindow(1));
+  else setWindow(v);
+  corners = []; drag = null; hintCorner();
+}
+function setWindow(z) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  win = { w: vw / z, h: vh / z, x: (vw - vw / z) / 2, y: (vh - vh / z) / 2 };
+  const PW = Math.round(Math.min(1280, win.w));
+  scaleK = PW / win.w;
+  srcCv.width = cleanCv.width = PW; srcCv.height = cleanCv.height = Math.round(win.h * scaleK);
+}
+$('zoom').oninput = e => applyZoom(+e.target.value);
+
+document.querySelectorAll('.expoIn').forEach(inp => inp.oninput = e => {
+  const v = +e.target.value;
+  document.querySelectorAll('.expoIn').forEach(i => i.value = v);
+  document.querySelectorAll('.expoOut').forEach(o => o.textContent = v.toFixed(1));
+  clearTimeout(inp._t); inp._t = setTimeout(() => setConstraint({ exposureMode: 'continuous', exposureCompensation: v }, 'exposure'), 120);
+});
+
+$('focusBtn').onclick = async () => {
+  const fm = caps.focusMode || [];
+  if ('pointsOfInterest' in caps && fm.includes('single-shot')) {
+    await setConstraint({ focusMode: 'single-shot', pointsOfInterest: [{ x: 0.5, y: 0.5 }] }, 'refocus');
+  } else if (fm.includes('single-shot')) await setConstraint({ focusMode: 'single-shot' }, 'refocus');
+  if (fm.includes('continuous')) setTimeout(() => setConstraint({ focusMode: 'continuous' }, 'continuous focus'), 1500);
+};
+
+$('camBtn').onclick = async () => {
+  ensureAudio();
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 60 } }
+    });
+  } catch (e) {
+    $('camErr').textContent = `The camera didn't start (${e.name || e.message}). Open the app over HTTPS in Chrome and allow camera access, or use Try without camera.`;
+    logd('getUserMedia failed ' + (e.name || e.message));
+    return;
+  }
+  track = stream.getVideoTracks()[0];
+  video = document.createElement('video');
+  video.setAttribute('playsinline', ''); video.setAttribute('muted', ''); video.playsInline = true; video.muted = true; video.autoplay = true;
+  video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+  document.body.appendChild(video);         // some browsers stop decoding a detached video
+  video.srcObject = stream;
+  try { await video.play(); } catch (e) { logd('play() ' + e.message); }
+  for (let i = 0; i < 100 && !video.videoWidth; i++) await new Promise(r => setTimeout(r, 30));
+  if (!video.videoWidth) { showErr('The camera started but sent no picture. Close other apps using the camera and reload.'); return; }
+  setupCameraControls();
+  $('setup').classList.add('hidden');
+  startMarking();
+  tick(performance.now());
+};
+
+$('testBtn').onclick = () => {
+  ensureAudio();
+  testMode = true; calibrated = true; cfg.tap = true; $('tap').checked = true;
+  $('setup').classList.add('hidden'); view.classList.remove('hidden'); $('range').classList.remove('hidden');
+  $('recalBtn').classList.add('hidden'); $('refindBtn').classList.add('hidden');
+  $('hint').classList.remove('hidden');
+  $('hint').textContent = cfg.target === 'box' ? 'Test mode: tap the center to simulate a hit, or elsewhere for a miss.' : 'Test mode: tap the target to simulate a hit.';
+  $('status').textContent = 'Test mode';
+  selectMode(G.mode); render();
+};
+
+/* ---------- Marking ---------- */
+function startMarking() {
+  if (running()) finish();
+  calibrated = false; settling = false; corners = []; drag = null; map = null; cropCv = cropCtx = null; tpl = null; pending = null;
+  frozen = false; $('freezeBtn').setAttribute('aria-pressed', 'false'); $('freezeBtn').textContent = 'Freeze image';
+  srcCv.classList.remove('hidden'); $('markBar').classList.remove('hidden'); $('settle').classList.add('hidden');
+  view.classList.add('hidden'); $('range').classList.add('hidden');
+  $('hint').classList.remove('hidden'); hintCorner();
+}
+$('recalBtn').onclick = startMarking;
+$('freezeBtn').onclick = () => {
+  frozen = !frozen;
+  $('freezeBtn').setAttribute('aria-pressed', frozen); $('freezeBtn').textContent = frozen ? 'Unfreeze' : 'Freeze image';
+  if (!frozen) { corners = []; drag = null; hintCorner(); }   // corners on a frozen image don't match the live one
+};
+$('undoBtn').onclick = () => { corners.pop(); drag = null; hintCorner(); };
+
+const toVideo = (px, py) => [win.x + px / scaleK, win.y + py / scaleK];
+const toPreview = (vx, vy) => [(vx - win.x) * scaleK, (vy - win.y) * scaleK];
+function canvasPoint(e) {
+  const r = srcCv.getBoundingClientRect();
+  return [(e.clientX - r.left) * srcCv.width / r.width, (e.clientY - r.top) * srcCv.height / r.height];
+}
+srcCv.addEventListener('pointerdown', e => {
+  if (calibrated || settling || !video || corners.length >= 4) return;
+  srcCv.setPointerCapture(e.pointerId); drag = canvasPoint(e); drawPreview();
+});
+srcCv.addEventListener('pointermove', e => { if (drag) { drag = canvasPoint(e); drawPreview(); } });
+srcCv.addEventListener('pointerup', e => {
+  if (!drag) return;
+  const p = canvasPoint(e); drag = null;
+  corners.push(toVideo(Math.max(0, Math.min(srcCv.width, p[0])), Math.max(0, Math.min(srcCv.height, p[1]))));
+  if (corners.length === 4) finishMarking(); else { hintCorner(); drawPreview(); }
+});
+srcCv.addEventListener('pointercancel', () => { drag = null; drawPreview(); });
+
+function drawPreview() {
+  sctx.drawImage(cleanCv, 0, 0);
+  const pts = corners.map(c => toPreview(c[0], c[1]));
+  const sz = srcCv.width / 640;
+  sctx.lineWidth = 3 * sz; sctx.strokeStyle = col.laser; sctx.fillStyle = col.laser;
+  pts.forEach(p => { sctx.beginPath(); sctx.arc(p[0], p[1], 6 * sz, 0, Math.PI * 2); sctx.fill(); });
+  const all = drag ? pts.concat([drag]) : pts;
+  if (all.length > 1) { sctx.beginPath(); all.forEach((p, i) => i ? sctx.lineTo(p[0], p[1]) : sctx.moveTo(p[0], p[1])); sctx.stroke(); }
+  if (drag) {                                // magnifier, placed away from the finger
+    const R = 90 * sz, M = 3, [x, y] = drag;
+    const lx = x < srcCv.width / 2 ? srcCv.width - R - 10 * sz : R + 10 * sz, ly = R + 10 * sz;
+    sctx.save(); sctx.beginPath(); sctx.arc(lx, ly, R, 0, Math.PI * 2); sctx.clip();
+    sctx.fillStyle = '#000'; sctx.fillRect(lx - R, ly - R, 2 * R, 2 * R);
+    sctx.drawImage(cleanCv, x - R / M, y - R / M, 2 * R / M, 2 * R / M, lx - R, ly - R, 2 * R, 2 * R);
+    sctx.restore();
+    sctx.lineWidth = 2 * sz; sctx.strokeStyle = '#fff';
+    sctx.beginPath(); sctx.arc(lx, ly, R, 0, Math.PI * 2); sctx.stroke();
+    sctx.strokeStyle = col.laser; sctx.beginPath();
+    sctx.moveTo(lx - R, ly); sctx.lineTo(lx + R, ly); sctx.moveTo(lx, ly - R); sctx.lineTo(lx, ly + R); sctx.stroke();
+  }
+}
+
+function solve(A, b) {
+  const n = b.length;
+  for (let i = 0; i < n; i++) {
+    let p = i;
+    for (let r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r;
+    [A[i], A[p]] = [A[p], A[i]]; [b[i], b[p]] = [b[p], b[i]];
+    for (let r = i + 1; r < n; r++) {
+      const f = A[r][i] / A[i][i];
+      for (let c = i; c < n; c++) A[r][c] -= f * A[i][c];
+      b[r] -= f * b[i];
+    }
+  }
+  const x = new Array(n);
+  for (let i = n - 1; i >= 0; i--) {
+    let s = b[i];
+    for (let c = i + 1; c < n; c++) s -= A[i][c] * x[c];
+    x[i] = s / A[i][i];
+  }
+  return x;
+}
+// Homography mapping rectified (u,v) to camera (x,y), so each output pixel knows where to read.
+function homography(dst, src) {
+  const A = [], b = [];
+  for (let i = 0; i < 4; i++) {
+    const [u, v] = dst[i], [x, y] = src[i];
+    A.push([u, v, 1, 0, 0, 0, -u * x, -v * x]); b.push(x);
+    A.push([0, 0, 0, u, v, 1, -u * y, -v * y]); b.push(y);
+  }
+  return solve(A, b);
+}
+
+function boxOf(pts) {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  const xs = pts.map(p => p[0]), ys = pts.map(p => p[1]);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs))), y0 = Math.max(0, Math.floor(Math.min(...ys)));
+  const x1 = Math.min(vw, Math.ceil(Math.max(...xs))), y1 = Math.min(vh, Math.ceil(Math.max(...ys)));
+  return { x: x0, y: y0, w: Math.max(2, x1 - x0), h: Math.max(2, y1 - y0) };
+}
+
+// Builds the target-only crop and the lookup table from rectified pixels to crop pixels.
+function buildMap() {
+  bbox = boxOf(corners);
+  const ds = Math.max(1, Math.max(bbox.w, bbox.h) / 720);    // read at native camera resolution, capped for speed
+  crop = { w: Math.max(2, Math.round(bbox.w / ds)), h: Math.max(2, Math.round(bbox.h / ds)), ds };
+  cropCv = document.createElement('canvas'); cropCv.width = crop.w; cropCv.height = crop.h;
+  cropCtx = cropCv.getContext('2d', { willReadFrequently: true });
+  const h = homography([[0, 0], [S, 0], [S, S], [0, S]], corners.map(p => [(p[0] - bbox.x) / ds, (p[1] - bbox.y) / ds]));
+  map = new Int32Array(S * S);
+  for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
+    const uu = u + 0.5, vv = v + 0.5, w = h[6] * uu + h[7] * vv + 1;
+    const x = ((h[0] * uu + h[1] * vv + h[2]) / w) | 0, y = ((h[3] * uu + h[4] * vv + h[5]) / w) | 0;
+    map[v * S + u] = (x >= 0 && y >= 0 && x < crop.w && y < crop.h) ? (y * crop.w + x) * 4 : -1;
+  }
+  bgReady = false; flip.base = null; pending = null;
+  logd(`target box ${bbox.w}x${bbox.h} camera px at (${bbox.x},${bbox.y}), read as ${crop.w}x${crop.h}`);
+}
+
+function finishMarking() {
+  // Remember what the target looks like (target area only, small, brightness only) so it can be found after set-down.
+  markBox = boxOf(corners);
+  const tf = Math.min(1, 160 / markBox.w);
+  const [px, py] = toPreview(markBox.x, markBox.y);
+  tpl = document.createElement('canvas'); tpl.width = Math.max(8, Math.round(markBox.w * tf)); tpl.height = Math.max(8, Math.round(markBox.h * tf));
+  tpl.getContext('2d').drawImage(cleanCv, px, py, markBox.w * scaleK, markBox.h * scaleK, 0, 0, tpl.width, tpl.height);
+  tpl.markCorners = corners.map(c => c.slice());
+
+  cleanCtx.clearRect(0, 0, cleanCv.width, cleanCv.height);   // wipe the full-scene preview
+  sctx.clearRect(0, 0, srcCv.width, srcCv.height);
+  srcCv.classList.add('hidden'); $('markBar').classList.add('hidden');
+  beginSettle();
+}
+
+/* ---------- Target alignment (pure functions on brightness arrays) ----------
+   Coarse: normalized cross-correlation over position, size and rotation (±30°).
+   Fine: fits a full perspective transform (shift, size, rotation, tilt) by aligning the
+   target's edges and outline with what was saved at marking time (Levenberg–Marquardt). */
+const Align = (() => {
+  function blur(G, w, h, r) {
+    if (r < 1) return G;
+    let A = Float32Array.from(G), B = new Float32Array(w * h);
+    for (let pass = 0; pass < 2; pass++) {
+      for (let y = 0; y < h; y++) {                       // horizontal
+        let s = 0; const o = y * w;
+        for (let x = -r; x <= r; x++) s += A[o + Math.min(w - 1, Math.max(0, x))];
+        for (let x = 0; x < w; x++) {
+          B[o + x] = s / (2 * r + 1);
+          s += A[o + Math.min(w - 1, x + r + 1)] - A[o + Math.max(0, x - r)];
+        }
+      }
+      for (let x = 0; x < w; x++) {                       // vertical
+        let s = 0;
+        for (let y = -r; y <= r; y++) s += B[Math.min(h - 1, Math.max(0, y)) * w + x];
+        for (let y = 0; y < h; y++) {
+          A[y * w + x] = s / (2 * r + 1);
+          s += B[Math.min(h - 1, y + r + 1) * w + x] - B[Math.max(0, y - r) * w + x];
+        }
+      }
+    }
+    return A;
+  }
+  function sample(G, w, h, x, y) {
+    if (!(x >= 0 && y >= 0 && x <= w - 1 && y <= h - 1)) return NaN;
+    const x0 = x | 0, y0 = y | 0, x1 = x0 < w - 1 ? x0 + 1 : x0, y1 = y0 < h - 1 ? y0 + 1 : y0, fx = x - x0, fy = y - y0;
+    const a = G[y0 * w + x0], b = G[y0 * w + x1], c = G[y1 * w + x0], d = G[y1 * w + x1];
+    return (a + (b - a) * fx) * (1 - fy) + (c + (d - c) * fx) * fy;
+  }
+  function resize(G, w, h, nw, nh) {
+    const f = Math.max(w / nw, h / nh), S = f > 1.5 ? blur(G, w, h, Math.round(f / 2)) : G;
+    const O = new Float32Array(nw * nh), sx = w / nw, sy = h / nh;
+    for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++)
+      O[y * nw + x] = sample(S, w, h, Math.min(w - 1, Math.max(0, (x + .5) * sx - .5)), Math.min(h - 1, Math.max(0, (y + .5) * sy - .5)));
+    return O;
+  }
+  // Central part of the template, rotated by ang and scaled by sc (fully inside the template for |ang| ≤ 30°).
+  const CROP = 0.72;
+  function rotCrop(T, tw, th, ang, sc) {
+    const nw = Math.max(4, Math.round(tw * sc * CROP)), nh = Math.max(4, Math.round(th * sc * CROP));
+    const O = new Float32Array(nw * nh), ca = Math.cos(ang), sa = Math.sin(ang);
+    for (let j = 0; j < nh; j++) for (let i = 0; i < nw; i++) {
+      const dx = i - (nw - 1) / 2, dy = j - (nh - 1) / 2;
+      const u = (ca * dx + sa * dy) / sc + (tw - 1) / 2, v = (-sa * dx + ca * dy) / sc + (th - 1) / 2;
+      const s = sample(T, tw, th, u, v);
+      O[j * nw + i] = s === s ? s : 0;
+    }
+    return { T: O, w: nw, h: nh };
+  }
+  function integral(F, w, h) {
+    const W = w + 1, I = new Float64Array(W * (h + 1)), I2 = new Float64Array(W * (h + 1));
+    for (let y = 0; y < h; y++) {
+      let s = 0, s2 = 0;
+      for (let x = 0; x < w; x++) { const v = F[y * w + x]; s += v; s2 += v * v; I[(y + 1) * W + x + 1] = I[y * W + x + 1] + s; I2[(y + 1) * W + x + 1] = I2[y * W + x + 1] + s2; }
+    }
+    return { I, I2 };
+  }
+  function ncc(F, fw, fh, ints, T, tw, th) {
+    let tm = 0; for (let i = 0; i < T.length; i++) tm += T[i]; tm /= T.length;
+    const Tz = new Float32Array(T.length); let ts = 0;
+    for (let i = 0; i < T.length; i++) { Tz[i] = T[i] - tm; ts += Tz[i] * Tz[i]; }
+    ts = Math.sqrt(ts) || 1;
+    const { I, I2 } = ints, W = fw + 1, n = tw * th;
+    let best = { s: -2, x: 0, y: 0 };
+    for (let y = 0; y <= fh - th; y++) for (let x = 0; x <= fw - tw; x++) {
+      const a = y * W + x, b = a + tw, c = (y + th) * W + x, d = c + tw;
+      const sum = I[d] - I[b] - I[c] + I[a], sum2 = I2[d] - I2[b] - I2[c] + I2[a];
+      const fs = Math.sqrt(Math.max(1e-6, sum2 - sum * sum / n));
+      let dot = 0;
+      for (let ty = 0; ty < th; ty++) { const fo = (y + ty) * fw + x, to = ty * tw; for (let tx = 0; tx < tw; tx++) dot += F[fo + tx] * Tz[to + tx]; }
+      const s = dot / (fs * ts);
+      if (s > best.s) best = { s, x, y };
+    }
+    return best;
+  }
+  const apply = (H, u, v) => { const w = H[6] * u + H[7] * v + 1; return [(H[0] * u + H[1] * v + H[2]) / w, (H[3] * u + H[4] * v + H[5]) / w]; };
+  // Frame point = center + s·R(a)·(template point − template center)
+  function similarity(cx, cy, tcx, tcy, a, s) {
+    const c = s * Math.cos(a), n = s * Math.sin(a);
+    return [c, -n, cx - (c * tcx - n * tcy), n, c, cy - (n * tcx + c * tcy), 0, 0];
+  }
+  // Same transform with frame and template both resampled by k.
+  const scaleH = (H, k) => [H[0], H[1], H[2] * k, H[3], H[4], H[5] * k, H[6] / k, H[7] / k];
+
+  function solve(A, b) {
+    const n = b.length;
+    for (let i = 0; i < n; i++) {
+      let p = i;
+      for (let r = i + 1; r < n; r++) if (Math.abs(A[r][i]) > Math.abs(A[p][i])) p = r;
+      [A[i], A[p]] = [A[p], A[i]]; [b[i], b[p]] = [b[p], b[i]];
+      if (Math.abs(A[i][i]) < 1e-12) return null;
+      for (let r = i + 1; r < n; r++) { const f = A[r][i] / A[i][i]; for (let c = i; c < n; c++) A[r][c] -= f * A[i][c]; b[r] -= f * b[i]; }
+    }
+    const x = new Array(n);
+    for (let i = n - 1; i >= 0; i--) { let s = b[i]; for (let c = i + 1; c < n; c++) s -= A[i][c] * x[c]; x[i] = s / A[i][i]; }
+    return x;
+  }
+
+  function points(T, tw, th, maxN) {
+    const st = Math.max(1, Math.round(Math.sqrt(tw * th / maxN))), P = [];
+    for (let v = 0; v < th; v += st) for (let u = 0; u < tw; u += st) P.push(u, v, T[v * tw + u]);
+    return P;
+  }
+  // Correlation between the template and the frame read through H (1 = perfect, ignores brightness and contrast).
+  function score(F, fw, fh, T, tw, th, H) {
+    const P = points(T, tw, th, 6000);
+    let n = 0, st = 0, sf = 0, stt = 0, sff = 0, stf = 0;
+    for (let i = 0; i < P.length; i += 3) {
+      const [x, y] = apply(H, P[i], P[i + 1]), f = sample(F, fw, fh, x, y);
+      if (f !== f) continue;
+      const t = P[i + 2]; n++; st += t; sf += f; stt += t * t; sff += f * f; stf += t * f;
+    }
+    if (n < P.length / 3 * 0.7) return -1;                 // most of the target must be in view
+    const vt = stt - st * st / n, vf = sff - sf * sf / n;
+    return (stf - st * sf / n) / Math.sqrt(Math.max(1e-9, vt * vf));
+  }
+
+  // Fit all 8 perspective parameters plus brightness gain and offset.
+  function refine(F, fw, fh, T, tw, th, H0, iters = 40) {
+    const Gx = new Float32Array(fw * fh), Gy = new Float32Array(fw * fh);
+    for (let y = 1; y < fh - 1; y++) for (let x = 1; x < fw - 1; x++) {
+      const i = y * fw + x; Gx[i] = (F[i + 1] - F[i - 1]) / 2; Gy[i] = (F[i + fw] - F[i - fw]) / 2;
+    }
+    const P = points(T, tw, th, 5000), N = P.length / 3;
+    let H = H0.slice(), a = 1, b = 0;
+    { // starting brightness gain and offset
+      let n = 0, st = 0, sf = 0, stt = 0, stf = 0;
+      for (let i = 0; i < P.length; i += 3) { const [x, y] = apply(H, P[i], P[i + 1]), f = sample(F, fw, fh, x, y); if (f !== f) continue; const t = P[i + 2]; n++; st += t; sf += f; stt += t * t; stf += t * f; }
+      if (n < N * 0.5) return null;
+      const vt = stt - st * st / n; a = vt > 1e-6 ? (stf - st * sf / n) / vt : 1; b = (sf - a * st) / n;
+    }
+    const err = (H, a, b) => {
+      let e = 0, n = 0;
+      for (let i = 0; i < P.length; i += 3) { const [x, y] = apply(H, P[i], P[i + 1]), f = sample(F, fw, fh, x, y); if (f !== f) continue; const d = f - a * P[i + 2] - b; e += d * d; n++; }
+      return n > N * 0.6 ? e / n : Infinity;
+    };
+    let e = err(H, a, b), lam = 1e-3;
+    for (let it = 0; it < iters; it++) {
+      const A = Array.from({ length: 10 }, () => new Float64Array(10)), g = new Float64Array(10), J = new Float64Array(10);
+      let n = 0;
+      for (let i = 0; i < P.length; i += 3) {
+        const u = P[i], v = P[i + 1], t = P[i + 2], w = H[6] * u + H[7] * v + 1;
+        const x = (H[0] * u + H[1] * v + H[2]) / w, y = (H[3] * u + H[4] * v + H[5]) / w;
+        const f = sample(F, fw, fh, x, y); if (f !== f) continue;
+        const gx = sample(Gx, fw, fh, x, y), gy = sample(Gy, fw, fh, x, y);
+        J[0] = gx * u / w; J[1] = gx * v / w; J[2] = gx / w; J[3] = gy * u / w; J[4] = gy * v / w; J[5] = gy / w;
+        J[6] = -(gx * x + gy * y) * u / w; J[7] = -(gx * x + gy * y) * v / w; J[8] = -t; J[9] = -1;
+        const r = f - a * t - b; n++;
+        for (let p = 0; p < 10; p++) { g[p] += J[p] * r; const Jp = J[p]; if (Jp) for (let q = p; q < 10; q++) A[p][q] += Jp * J[q]; }
+      }
+      if (n < N * 0.6) break;
+      for (let p = 0; p < 10; p++) for (let q = 0; q < p; q++) A[p][q] = A[q][p];
+      let improved = false;
+      while (lam < 1e7) {
+        const M = A.map((row, p) => Array.from(row, (val, q) => p === q ? val * (1 + lam) + 1e-9 : val));
+        const d = solve(M, Array.from(g, x => -x));
+        if (!d) { lam *= 10; continue; }
+        const Hn = H.map((h, k) => h + d[k]), an = a + d[8], bn = b + d[9], en = err(Hn, an, bn);
+        if (en < e) { const rel = (e - en) / e; H = Hn; a = an; b = bn; e = en; lam = Math.max(1e-7, lam / 3); improved = rel > 1e-6; break; }
+        lam *= 5;
+      }
+      if (!improved) break;
+    }
+    return { H, err: e };
+  }
+
+  // Sanity check: the four corners must still form a convex shape of plausible size.
+  function plausible(H, tw, th, sc) {
+    const q = [[0, 0], [tw - 1, 0], [tw - 1, th - 1], [0, th - 1]].map(([u, v]) => apply(H, u, v));
+    let sign = 0, area = 0;
+    for (let i = 0; i < 4; i++) {
+      const [x0, y0] = q[i], [x1, y1] = q[(i + 1) % 4], [x2, y2] = q[(i + 2) % 4];
+      const cr = (x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1);
+      if (!isFinite(cr) || cr === 0 || (sign && Math.sign(cr) !== sign)) return false;
+      sign = Math.sign(cr); area += x0 * y1 - x1 * y0;
+    }
+    const ratio = Math.abs(area / 2) / ((tw - 1) * (th - 1) * sc * sc);
+    return ratio > 0.5 && ratio < 2;
+  }
+
+  /* Full search. FF: frame brightness at the fine level (template's own pixel size at scale 1).
+     T: template brightness at the same level. k: fine-to-coarse size ratio (> 1).
+     Returns { H, score, sc, ang, refined } mapping template pixels to frame pixels, or null. */
+  function find(FF, fw, fh, T, tw, th, k) {
+    const cw = Math.max(8, Math.round(fw / k)), ch = Math.max(8, Math.round(fh / k)), kx = fw / cw, ky = fh / ch;
+    const FC = resize(FF, fw, fh, cw, ch), ints = integral(FC, cw, ch);
+    const ctw = Math.max(6, Math.round(tw / kx)), cth = Math.max(6, Math.round(th / ky)), TC = resize(T, tw, th, ctw, cth);
+    const run = (ang, sc) => {
+      const R = rotCrop(TC, ctw, cth, ang, sc);
+      if (R.w >= cw || R.h >= ch) return null;
+      const r = ncc(FC, cw, ch, ints, R.T, R.w, R.h);
+      return { ...r, ang, sc, cx: (r.x + (R.w - 1) / 2 + .5) * kx - .5, cy: (r.y + (R.h - 1) / 2 + .5) * ky - .5 };
+    };
+    const byScale = [];
+    for (const sc of [0.65, 0.72, 0.8, 0.88, 0.96, 1.05, 1.15, 1.26, 1.38, 1.5]) { const r = run(0, sc); if (r) byScale.push(r); }
+    if (!byScale.length) return null;
+    byScale.sort((p, q) => q.s - p.s);
+    let best = byScale[0];
+    for (const base of byScale.slice(0, 2)) for (const deg of [-30, -20, -10, 10, 20, 30]) {
+      const r = run(deg * Math.PI / 180, base.sc);
+      if (r && r.s > best.s + 0.02) best = r;               // rotation must clearly win; round targets stay unrotated
+    }
+    const H0 = similarity(best.cx, best.cy, (tw - 1) / 2, (th - 1) / 2, best.ang, best.sc);
+    const s0 = score(FF, fw, fh, T, tw, th, H0);
+
+    // Refine at half size with more blur (wider reach), then at full size.
+    let H = H0, refined = false;
+    const hw = Math.max(8, Math.round(fw / 2)), hh = Math.max(8, Math.round(fh / 2)), htw = Math.max(6, Math.round(tw / 2)), hth = Math.max(6, Math.round(th / 2));
+    const kh = fw / hw;
+    const r1 = refine(blur(resize(FF, fw, fh, hw, hh), hw, hh, 2), hw, hh, blur(resize(T, tw, th, htw, hth), htw, hth, 2), htw, hth, scaleH(H0, 1 / kh));
+    if (r1) {
+      const r2 = refine(blur(FF, fw, fh, 1), fw, fh, blur(T, tw, th, 1), tw, th, scaleH(r1.H, kh));
+      if (r2 && plausible(r2.H, tw, th, best.sc)) {
+        const s2 = score(FF, fw, fh, T, tw, th, r2.H);
+        if (s2 >= s0 - 0.01) {
+          H = r2.H; refined = true;
+          // A round target looks the same at any rotation, so the fit can drift. Undo rotation the picture doesn't support.
+          const drift = describe(H, tw, th).rot * Math.PI / 180 - best.ang;
+          let sF = s2;
+          if (Math.abs(drift) > 2 * Math.PI / 180) {
+            const Hb = rotateAbout(H, -drift, (tw - 1) / 2, (th - 1) / 2), sb = score(FF, fw, fh, T, tw, th, Hb);
+            if (sb >= s2 - 0.004) { H = Hb; sF = sb; }
+          }
+          return { H, score: sF, sc: best.sc, ang: best.ang, refined, s0 };
+        }
+      }
+    }
+    return { H, score: s0, sc: best.sc, ang: best.ang, refined, s0 };
+  }
+
+  // H applied after rotating template points by ang about (cx, cy).
+  function rotateAbout(H, ang, cx, cy) {
+    const c = Math.cos(ang), n = Math.sin(ang), R = [c, -n, cx - c * cx + n * cy, n, c, cy - n * cx - c * cy];
+    const M = [[H[0], H[1], H[2]], [H[3], H[4], H[5]], [H[6], H[7], 1]], Q = [[R[0], R[1], R[2]], [R[3], R[4], R[5]], [0, 0, 1]];
+    const P = M.map(row => [0, 1, 2].map(j => row[0] * Q[0][j] + row[1] * Q[1][j] + row[2] * Q[2][j]));
+    return [P[0][0], P[0][1], P[0][2], P[1][0], P[1][1], P[1][2], P[2][0], P[2][1]].map(x => x / P[2][2]);
+  }
+
+  // Rough description of a fit, for Diagnostics: rotation in degrees and how far from square it is.
+  function describe(H, tw, th) {
+    const q = [[0, 0], [tw - 1, 0], [tw - 1, th - 1], [0, th - 1]].map(([u, v]) => apply(H, u, v));
+    const rot = Math.atan2(q[1][1] - q[0][1], q[1][0] - q[0][0]) * 180 / Math.PI;
+    const side = (i, j) => Math.hypot(q[j][0] - q[i][0], q[j][1] - q[i][1]);
+    const tilt = Math.max(side(0, 1) / side(3, 2), side(3, 2) / side(0, 1), side(1, 2) / side(0, 3), side(0, 3) / side(1, 2));
+    return { rot, tilt };
+  }
+
+  return { find, apply, describe, resize, blur, score };
+})();
+
+/* ---------- Re-find after set-down ---------- */
+let motion = { still: 0, last: 0, have: false, since: 0 }, settleTimer = null;
+window.addEventListener('devicemotion', e => {
+  const a = e.accelerationIncludingGravity, r = e.rotationRate;
+  if (!a) return;
+  motion.have = true;
+  const mag = Math.hypot(a.x || 0, a.y || 0, a.z || 0), rot = r ? Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0) : 0;
+  const moving = Math.abs(mag - motion.last) > 0.25 || rot > 6;
+  motion.last = mag;
+  const now = performance.now();
+  if (moving) motion.still = now;
+});
+
+function beginSettle() {
+  settling = true; calibrated = false;
+  $('settle').classList.remove('hidden'); $('hint').classList.add('hidden');
+  $('settleMsg').textContent = 'Set the phone down where it will sit. When it has been still for a moment, the app finds the target again.';
+  motion.since = performance.now(); motion.still = performance.now();
+  clearInterval(settleTimer);
+  settleTimer = setInterval(() => {
+    const now = performance.now();
+    if (!motion.have) return;                                      // no motion sensor: use the button
+    if (now - motion.since > 2500 && now - motion.still > 1500) refind('auto');
+  }, 200);
+}
+$('findNow').onclick = () => refind('button');
+$('skipFind').onclick = () => { stopSettle(); corners = tpl.markCorners.map(c => c.slice()); armTarget('Target locked where you marked it.'); };
+$('refindBtn').onclick = () => { if (running()) finish(); beginSettle(); refind('button'); };
+function stopSettle() { clearInterval(settleTimer); settling = false; $('settle').classList.add('hidden'); }
+
+function grayOf(cv) {
+  const d = cv.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, cv.width, cv.height).data;
+  const g = new Float32Array(cv.width * cv.height);
+  for (let i = 0; i < g.length; i++) { const o = i * 4; g[i] = Math.max(d[o], d[o + 1], d[o + 2]); }  // brightness ignores red vs green
+  return g;
+}
+function scaled(cv, w, h) { const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); c.getContext('2d', { willReadFrequently: true }).drawImage(cv, 0, 0, c.width, c.height); return c; }
+async function refind(why) {
+  if (!tpl || !video) return;
+  stopSettle();
+  $('hint').classList.remove('hidden'); $('hint').textContent = 'Finding the target…';
+  await new Promise(r => setTimeout(r, 30));
+  const t0 = performance.now(), vw = video.videoWidth, vh = video.videoHeight, mb = markBox;
+  // One wider look: the whole camera frame, downscaled, brightness only. Discarded right after.
+  const fF = Math.min(1, 120 / mb.w);
+  let frameCv = scaled(video, vw * fF, vh * fF);
+  const fw = frameCv.width, fh = frameCv.height, FF = grayOf(frameCv);
+  frameCv.width = frameCv.height = 0; frameCv = null;
+  const tw = Math.max(8, Math.round(mb.w * fF)), th = Math.max(8, Math.round(mb.h * fF));
+  const T = Align.resize(grayOf(tpl), tpl.width, tpl.height, tw, th);
+  let r = null;
+  try { r = Align.find(FF, fw, fh, T, tw, th, Math.max(1, tw / 36)); } catch (e) { logd('re-find error ' + e.message); }
+  FF.fill(0);                                                   // discard the wide look
+  const ms = Math.round(performance.now() - t0);
+  if (!r || r.score < 0.45) {
+    logd(`re-find (${why}) failed, match ${r ? r.score.toFixed(2) : 'none'}, ${ms}ms`);
+    settling = true; $('settle').classList.remove('hidden');
+    $('settleMsg').textContent = "Couldn't find the target. Make sure it's all in view and lit, then try again, or re-mark it with the phone in place.";
+    $('hint').classList.add('hidden');
+    return;
+  }
+  // Template pixel centers ↔ camera pixels, and frame pixel centers ↔ camera pixels.
+  const tx = tw / mb.w, ty = th / mb.h, kx = fw / vw, ky = fh / vh;
+  corners = tpl.markCorners.map(c => {
+    const [x, y] = Align.apply(r.H, (c[0] - mb.x) * tx - 0.5, (c[1] - mb.y) * ty - 0.5);
+    return [(x + 0.5) / kx, (y + 0.5) / ky];
+  });
+  const d = Align.describe(r.H, tw, th), [cx, cy] = Align.apply(r.H, (tw - 1) / 2, (th - 1) / 2);
+  const mvx = Math.round((cx + 0.5) / kx - (mb.x + mb.w / 2)), mvy = Math.round((cy + 0.5) / ky - (mb.y + mb.h / 2));
+  logd(`re-find (${why}) ok: match ${r.score.toFixed(2)} (${r.refined ? `shape fit, was ${r.s0.toFixed(2)} before` : 'shift and size only'}), moved ${mvx},${mvy} px, scale ${r.sc.toFixed(2)}, rotated ${d.rot.toFixed(1)}°, tilt ${d.tilt.toFixed(2)}, ${ms}ms`);
+  const turned = Math.abs(d.rot) >= 3 ? ` The phone sits about ${Math.round(Math.abs(d.rot))}° turned; that's been accounted for.` : '';
+  armTarget(`Target found (match ${Math.round(r.score * 100)}%).${turned} Fire one sighting shot to confirm hits land where you aimed.`);
+}
+
+function armTarget(msg) {
+  buildMap();
+  calibrated = true; settling = false;
+  view.classList.remove('hidden'); $('range').classList.remove('hidden'); $('settle').classList.add('hidden');
+  $('hint').classList.remove('hidden'); $('hint').textContent = msg;
+  if (!running()) selectMode(G.mode);
+}
+
+/* ---------- Frame loop and detection ---------- */
+function tick(now) {
+  if (!video) return;
+  try { frame(now || performance.now()); } catch (e) { showErr(e.message); }
+  if (video.requestVideoFrameCallback) video.requestVideoFrameCallback(tick);
+  else requestAnimationFrame(tick);
+}
+
+function frame(now) {
+  frames++;
+  if (now - fpsT > 1000) {
+    $('status').textContent = `Camera on, ${Math.round(frames * 1000 / (now - fpsT))} fps` + (calibrated && cfg.target === 'box' ? `, color ${colorM.toFixed(2)}` : '');
+    frames = 0; fpsT = now;
+  }
+  if (settling) return;                     // nothing is read while waiting for the phone to settle
+  if (!calibrated) {
+    if (!frozen) cleanCtx.drawImage(video, win.x, win.y, win.w, win.h, 0, 0, cleanCv.width, cleanCv.height);
+    drawPreview(); return;
+  }
+
+  cropCtx.drawImage(video, bbox.x, bbox.y, bbox.w, bbox.h, 0, 0, crop.w, crop.h);   // target area only
+  const src = cropCtx.getImageData(0, 0, crop.w, crop.h).data, out = workImg.data;
+  for (let i = 0; i < S * S; i++) {
+    const j = map[i], o = i * 4;
+    if (j < 0) { out[o] = out[o + 1] = out[o + 2] = 0; }
+    else { out[o] = src[j]; out[o + 1] = src[j + 1]; out[o + 2] = src[j + 2]; }
+    out[o + 3] = 255;
+  }
+  detect(out, now);
+  if (cfg.feed || cfg.debug) wctx.putImageData(workImg, 0, 0);
+  render();
+}
+
+// Laser dot: a small cluster that suddenly got brighter and/or redder than the running background.
+// Light box: the whole face switching between red and green means the box registered a hit in the hole.
+function detect(px, now) {
+  const quiet = now < flip.quietUntil;
+  const init = !bgReady || resetBg || quiet || now < dotQuiet, thr = cfg.thr;
+  let cnt = 0, sx = 0, sy = 0, sr = 0, sg = 0, sl = 0, rc = 0, rx = 0, ry = 0;
+  for (let i = 0; i < S * S; i++) {
+    const o = i * 4, r = px[o], g = px[o + 1], b = px[o + 2];
+    const lum = r > g ? (r > b ? r : b) : (g > b ? g : b), red = r - (g + b) * 0.5;
+    if (mask[i]) { sr += r; sg += g; sl += lum; }
+    if (init) { bgL[i] = lum; bgR[i] = red; continue; }
+    const dL = lum - bgL[i], dR = red - bgR[i];
+    bgL[i] += dL * 0.05; bgR[i] += dR * 0.05;
+    if (dL + (dR > 0 ? dR : -0.5 * dR) > thr && r > 110) {   // white-hot dot on a red face reads as less red but brighter
+      const u = i % S, v = (i / S) | 0;
+      cnt++; sx += u; sy += v;
+      if (dR > 20 && dR > 0.25 * dL) { rc++; rx += u; ry += v; }   // the change is mostly red, like a laser
+      if (cfg.debug) { px[o] = 0; px[o + 1] = 255; px[o + 2] = 120; }
+    }
+  }
+  if (init) { bgReady = true; resetBg = false; }
+  colorM = (sr - sg) / (sl + 1);
+
+  let flipping = false;
+  if (cfg.target === 'box') {
+    if (flip.base === null || quiet) flip.base = colorM;
+    else {
+      const dm = colorM - flip.base;
+      if (Math.abs(dm) > cfg.flipThr) {
+        flipping = true;
+        if (++flip.count === 1) flip.t0 = now;
+        if (flip.count >= 2) { flip.count = 0; flip.quietUntil = now + 450; flip.state = colorM > 0 ? 1 : -1; onFlip(flip.t0, dm); }
+      } else { flip.count = 0; flip.base += dm * 0.05; }
+    }
+  }
+
+  // A large change is a lighting change unless it's mostly red and covers well under the whole target.
+  // A laser seen from far away, or glowing on white paper, can easily cover more than 3% of the target.
+  const big = cnt > S * S * 0.03;
+  if (!init && !flipping && big && (cnt > S * S * 0.25 || rc < cnt * 0.6)) {
+    resetBg = true; logd(`big change (${cnt} px, ${Math.round(100 * rc / cnt)}% red), background reset`);
+  }
+  else if (!init && !flipping && cnt >= 2 && !pending && now - lastShotAt > 600) {
+    const x = big ? rx / rc : sx / cnt, y = big ? ry / rc : sy / cnt;
+    if (big) dotQuiet = now + 400;            // let the background catch up after the flash fades
+    logd(`${big ? 'large red flash' : 'laser dot'} at ${x.toFixed(0)},${y.toFixed(0)} (${cnt} px${big ? `, ${Math.round(100 * rc / cnt)}% red` : ''})`);
+    if (cfg.target === 'box') pending = { x, y, t: now };      // wait briefly to see if the box registers it
+    else { lastShotAt = now; onHit(x, y, now, null); }
+  }
+  if (pending && now - pending.t > 500) { const p = pending; pending = null; lastShotAt = p.t; onHit(p.x, p.y, p.t, false); }
+}
+
+function onFlip(t, dm) {
+  logd(`light box changed color (${dm > 0 ? 'to red' : 'to green'}, change ${dm.toFixed(2)})`);
+  if (pending && t - pending.t < 700) {
+    const p = pending; pending = null; lastShotAt = p.t;
+    onHit(p.x, p.y, p.t, true);
+  } else if (t - lastShotAt > 600) {
+    lastShotAt = t; onHit(S / 2, S / 2, t, true, true);
+  }
+}
+
+view.addEventListener('pointerdown', e => {
+  if (!(cfg.tap || testMode)) return;
+  const r = view.getBoundingClientRect();
+  const x = (e.clientX - r.left) / r.width * S, y = (e.clientY - r.top) / r.height * S;
+  const inHole = Math.hypot(x - S / 2, y - S / 2) < S * 0.05;
+  if (cfg.target === 'box') { if (inHole) flip.state = flip.state === 1 ? -1 : 1; onHit(x, y, performance.now(), inHole); }
+  else onHit(x, y, performance.now(), null);
+});
+
+// boxHit: null = paper target (any dot counts), true = light box registered it, false = laser seen but box didn't register.
+function onHit(x, y, t, boxHit, posUnknown) {
+  const hit = boxHit !== false;
+  const d = Math.hypot(x - S / 2, y - S / 2);
+  if (boxHit === true && (posUnknown || d > S * 0.05)) { x = S / 2; y = S / 2; }
+  handleHit({ x, y, hit, t });
+  render();
+}
+
+/* ---------- Drawing ---------- */
+function render() {
+  const c = vctx, W = view.width, k = W / S, R = W / 2, cx = W / 2;
+  c.clearRect(0, 0, W, W);
+  const feed = (cfg.feed || cfg.debug) && !testMode;
+  const box = cfg.target === 'box';
+  if (feed) {
+    c.drawImage(workCv, 0, 0, W, W);
+    c.strokeStyle = col.laser; c.globalAlpha = 0.5; c.lineWidth = 1.5;
+    for (let n = 1; n <= 10; n++) { c.beginPath(); c.arc(cx, cx, n / 10 * R, 0, Math.PI * 2); c.stroke(); }
+    c.globalAlpha = 1;
+  } else if (box) {
+    c.fillStyle = col.box; c.fillRect(0, 0, W, W);
+    c.fillStyle = flip.state === 1 ? '#E0322A' : flip.state === -1 ? '#2FBF5B' : col['box-ink'];
+    c.globalAlpha = 0.35; c.beginPath(); c.arc(cx, cx, 0.94 * R, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
+    c.fillStyle = col.box; c.beginPath(); c.arc(cx, cx, 0.1 * R, 0, Math.PI * 2); c.fill();
+  } else {
+    c.fillStyle = col.paper; c.fillRect(0, 0, W, W);
+    c.fillStyle = col['paper-ink']; c.beginPath(); c.arc(cx, cx, 0.4 * R, 0, Math.PI * 2); c.fill();
+    c.lineWidth = 1.5;
+    for (let n = 1; n <= 10; n++) {
+      const r = n / 10 * R;
+      c.strokeStyle = r <= 0.4 * R + 0.1 ? col.paper : col['paper-ink'];
+      c.beginPath(); c.arc(cx, cx, r - 0.75, 0, Math.PI * 2); c.stroke();
+    }
+    c.font = '600 16px Barlow, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    for (let s = 1; s <= 8; s++) {
+      const r = (10.5 - s) / 10 * R;
+      c.fillStyle = r < 0.4 * R ? col.paper : col['paper-ink'];
+      c.fillText(s, cx + r, cx); c.fillText(s, cx - r, cx);
+    }
+  }
+  hits.forEach((h, i) => {
+    const latest = i === hits.length - 1;
+    c.globalAlpha = latest ? 1 : 0.55; c.fillStyle = h.hit ? col.ok : col.laser;
+    c.beginPath(); c.arc(h.x * k, h.y * k, latest ? 11 : 6, 0, Math.PI * 2); c.fill();
+    c.globalAlpha = 1;
+    if (latest) { c.lineWidth = 3; c.strokeStyle = '#fff'; c.stroke(); }
+  });
+}
+
+/* ---------- Drills ---------- */
+const DESC = {
+  free: 'Fire when ready. Hits are counted.',
+  reaction: 'Fire on the beep. Timed from beep to hit.'
+};
+const G = { mode: 'free', phase: 'idle', reps: [], timers: [], beepAt: 0, shots: 0, hitN: 0 };
+const running = () => !['idle', 'done'].includes(G.phase);
+
+function clearTimers() { G.timers.forEach(id => { clearTimeout(id); clearInterval(id); }); G.timers = []; }
+function later(fn, ms) { G.timers.push(setTimeout(fn, ms)); }
+function setBig(t, live = false) { $('big').textContent = t; $('big').classList.toggle('live', live); }
+function setSub(t) { $('sub').textContent = t; }
+function logLine(a, b) {
+  const li = document.createElement('li'), s1 = document.createElement('span'), s2 = document.createElement('span');
+  s1.textContent = a; s2.textContent = b; li.append(s1, s2); $('log').prepend(li);
+}
+
+document.querySelectorAll('.tabs button').forEach(b => b.onclick = () => { if (!running()) selectMode(b.dataset.mode); });
+document.querySelectorAll('#roundsSeg button').forEach(b => b.onclick = () => {
+  if (running()) return;
+  cfg.reps = +b.dataset.reps;
+  document.querySelectorAll('#roundsSeg button').forEach(x => x.setAttribute('aria-pressed', x === b));
+  setSub(`${DESC.reaction} ${cfg.reps} rounds.`);
+});
+function selectMode(m) {
+  G.mode = m; G.phase = 'idle'; hits = [];
+  document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
+  $('roundsSeg').classList.toggle('hidden', m !== 'reaction');
+  setBig('–'); setSub(m === 'reaction' ? `${DESC.reaction} ${cfg.reps} rounds.` : DESC[m]); $('log').replaceChildren(); render();
+}
+function lockTabs(on) {
+  document.querySelectorAll('.tabs button').forEach(b => b.disabled = on && b.dataset.mode !== G.mode);
+  document.querySelectorAll('#roundsSeg button').forEach(b => b.disabled = on);
+}
+
+$('goBtn').onclick = () => running() ? finish() : startDrill();
+
+function startDrill() {
+  ensureAudio(); clearTimers();
+  hits = []; $('log').replaceChildren();
+  Object.assign(G, { reps: [], shots: 0, hitN: 0 });
+  $('goBtn').textContent = 'Stop'; lockTabs(true);
+  if (G.mode === 'free') { G.phase = 'free'; setBig('0'); setSub('No shots yet. Fire when ready.'); }
+  else nextRep();
+  render();
+}
+
+function nextRep() {
+  clearTimers();
+  G.phase = 'waiting'; setBig('Ready');
+  setSub(`Round ${G.reps.length + 1} of ${cfg.reps}. Wait for the beep.`);
+  later(() => {
+    beep(); G.beepAt = performance.now(); G.phase = 'live'; setSub('Fire.');
+    const run = () => { if (G.phase !== 'live') return; setBig(((performance.now() - G.beepAt) / 1000).toFixed(2), true); requestAnimationFrame(run); };
+    run();
+    later(() => { if (G.phase === 'live') recordRep({ miss: true }); }, 5000);
+  }, 1500 + Math.random() * 2500);
+}
+
+function handleHit(h) {
+  if (!['idle', 'free', 'waiting', 'live'].includes(G.phase)) return;  // ignore while resetting
+  hits.push(h); if (hits.length > 40) hits.shift();
+  switch (G.phase) {
+    case 'idle': setSub(h.hit ? 'Sighting shot: hit.' : 'Sighting shot: laser seen, but the box did not register a hit.'); break;
+    case 'free': {
+      G.shots++; if (h.hit) G.hitN++; blip(h.hit);
+      setBig(String(G.hitN));
+      setSub(`${G.hitN} hit${G.hitN === 1 ? '' : 's'}${G.shots > G.hitN ? ` of ${G.shots} shots` : ''}.`);
+      logLine(`Shot ${G.shots}`, h.hit ? 'Hit' : 'Miss');
+      break;
+    }
+    case 'waiting': recordRep({ early: true }); break;
+    case 'live': recordRep({ time: (h.t - G.beepAt) / 1000, hit: h.hit }); break;
+  }
+}
+
+function recordRep(r) {
+  clearTimers(); G.phase = 'result'; G.reps.push(r);
+  const good = r.time != null && r.hit;
+  setBig(r.early ? 'Early' : r.miss ? 'No shot' : r.time.toFixed(2));
+  blip(good);
+  logLine(`Round ${G.reps.length}`, r.early ? 'Fired before the beep' : r.miss ? 'No shot within 5s' : `${r.time.toFixed(2)}s, ${r.hit ? 'hit' : 'miss'}`);
+  if (G.reps.length >= cfg.reps) return finish();
+  const end = performance.now() + cfg.resetMs;
+  const upd = () => setSub(`Reset your trigger. Next round in ${Math.max(1, Math.ceil((end - performance.now()) / 1000))}s.`);
+  upd(); G.timers.push(setInterval(upd, 250));
+  later(nextRep, cfg.resetMs);
+}
+
+function finish() {
+  clearTimers();
+  const s = { mode: G.mode, at: Date.now() };
+  if (G.mode === 'free') {
+    Object.assign(s, { shots: G.shots, hits: G.hitN });
+    setBig(G.shots ? String(G.hitN) : '–');
+    setSub(G.shots ? `${G.hitN} of ${G.shots} shots hit.` : 'No shots recorded.');
+    if (!G.shots) s.skip = true;
+  } else {
+    const t = G.reps.filter(r => r.time != null && r.hit).map(r => r.time);
+    const other = G.reps.length - t.length;
+    const avg = t.length ? t.reduce((a, b) => a + b, 0) / t.length : null;
+    Object.assign(s, { reps: G.reps.length, hits: t.length, avg: avg && +avg.toFixed(3), best: t.length ? +Math.min(...t).toFixed(3) : null });
+    setBig(avg ? avg.toFixed(2) : '–');
+    setSub(avg ? `Average of ${t.length} hits over ${G.reps.length} rounds. Best ${Math.min(...t).toFixed(2)}s.${other ? ` ${other} early, missed or no shot.` : ''}` : 'No timed hits recorded.');
+    if (!G.reps.length) s.skip = true;
+  }
+  G.phase = 'done'; $('goBtn').textContent = 'Start drill'; lockTabs(false);
+  if (!s.skip) saveSession(s);
+  render();
+}
+
+/* ---------- Settings ---------- */
+$('thr').oninput = e => { cfg.thr = 250 - e.target.value; $('thrOut').textContent = e.target.value; };   // right = more sensitive
+$('flip').oninput = e => { cfg.flipThr = +e.target.value; $('flipOut').textContent = cfg.flipThr.toFixed(2); };
+$('reset').oninput = e => { cfg.resetMs = e.target.value * 1000; $('resetOut').textContent = e.target.value + 's'; };
+$('feed').onchange = e => { cfg.feed = e.target.checked; render(); };
+$('debug').onchange = e => { cfg.debug = e.target.checked; render(); };
+$('tap').onchange = e => { cfg.tap = e.target.checked; };
+
+/* ---------- History (numbers only) ---------- */
+let history = [], canSave = true;
+const MODE_NAME = { free: 'Free', reaction: 'Reaction' };
+function summary(s) {
+  if (s.mode === 'free') return `${s.hits ?? 0} of ${s.shots} hits`;
+  if (s.mode === 'reaction') return s.avg ? `${s.reps} rounds, average ${s.avg.toFixed(2)}s, best ${s.best.toFixed(2)}s` : `${s.reps} rounds, no timed hits`;
+  return '';
+}
+function renderHistory() {
+  const ul = $('hist'); ul.replaceChildren();
+  if (!history.length) { $('histNote').textContent = 'Finished drills appear here.'; return; }
+  $('histNote').textContent = canSave && window.storage ? '' : 'History is kept for this visit only.';
+  history.forEach(s => {
+    const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
+    a.textContent = `${MODE_NAME[s.mode]}, ${new Date(s.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+    b.textContent = summary(s); li.append(a, b); ul.append(li);
+  });
+}
+async function loadHistory() {
+  if (!window.storage) { renderHistory(); return; }
+  try {
+    const r = await window.storage.get('sessions', false);
+    history = JSON.parse(r.value) || [];
+  } catch (e) {
+    if (e && e.code === 'read_failed') canSave = false;
+  }
+  renderHistory();
+}
+async function saveSession(s) {
+  history.unshift(s); history = history.slice(0, 50); renderHistory();
+  if (!canSave || !window.storage) return;
+  try { await window.storage.set('sessions', JSON.stringify(history), false); }
+  catch (e) { logd('Could not save history ' + e.message); }
+}
+$('clearHist').onclick = async () => {
+  history = []; renderHistory();
+  if (canSave && window.storage) { try { await window.storage.delete('sessions', false); } catch (e) {} }
+};
+loadHistory();
+logd(`ready, ${navigator.userAgent}`);
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').then(() => logd('offline support on'), e => logd('service worker failed ' + e.message));
+}
+</script>
+</body>
+</html>
+
