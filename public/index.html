@@ -38,7 +38,7 @@ canvas{display:block;width:100%;height:auto;touch-action:manipulation}
 .hint{padding:10px 12px;font-size:14px;color:var(--muted);border-top:1px solid var(--line)}
 .setup{padding:22px 18px}
 .setup p{margin:0 0 14px}
-.seg{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px;margin:4px 0 14px}
+.seg{display:grid;grid-template-columns:repeat(2,1fr);gap:4px;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:4px;margin:4px 0 14px}
 .seg button,.tabs button{border:0;background:transparent;color:var(--muted);font:600 15px Barlow,sans-serif;padding:9px 4px;border-radius:5px;cursor:pointer}
 .seg button[aria-pressed=true],.tabs button[aria-pressed=true]{background:var(--ink);color:var(--surface)}
 .tabs{display:grid;grid-auto-flow:column;grid-auto-columns:1fr;gap:4px;margin:14px 0 6px;background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:4px}
@@ -77,6 +77,10 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
 .seg.slots{grid-template-columns:repeat(5,1fr);background:var(--surface);margin:6px 0 6px}
 .seg.slots button{line-height:1.15;padding:6px 2px}
 .seg.slots small{display:block;font:500 12px Barlow,sans-serif;opacity:.8}
+.seg.layouts4{grid-template-columns:repeat(4,1fr);background:var(--surface);margin:6px 0 0}
+.code{font:700 22px 'Barlow Condensed','Arial Narrow',sans-serif;letter-spacing:.15em;text-transform:uppercase;width:7em;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
+.projAim{padding:16px 14px;border-top:1px solid var(--line)}
+.projAim p{margin:0 0 12px}
 .hidden{display:none!important}
 </style>
 </head>
@@ -95,12 +99,22 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
         <button data-target="box" aria-pressed="true">ROTSGNEE light box</button>
         <button data-target="draw" aria-pressed="false">Draw targets</button>
         <button data-target="bull" aria-pressed="false">Mark a bullseye</button>
+        <button data-target="proj" aria-pressed="false">Projector</button>
+      </div>
+      <div class="projOnly hidden">
+        <p class="note">On the computer connected to the projector, open <b id="wallUrl">/w</b> in a browser (the projector's own browser works too) and make it full screen. Scan the QR code it shows with this phone, or type the code here.</p>
+        <div class="row" style="margin:10px 0 6px;align-items:center">
+          <input id="wallCode" class="code" maxlength="8" placeholder="CODE" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Wall code">
+          <button class="btn ghost" id="wallConnect">Connect</button>
+        </div>
+        <p class="note" id="wallState">Not connected to a wall.</p>
+        <p class="note">The phone and the projector page share hit positions, target layouts and drill text through a small relay on this app's server. No images are sent.</p>
       </div>
       <p class="note drawOnly hidden">Place up to 8 round or silhouette targets over the camera view, each lined up with a mark on the wall (tape, a sticker, a printed target). Drag to move, pinch to resize and turn. With 2 or more targets you get the Call-out drill. Save up to 5 layouts and call them back up next time.</p>
       <label class="chk screenCtl hidden"><input type="checkbox" id="screenChk"> The target is on a screen (laptop, TV, projector)</label>
       <p class="note screenOnly hidden">Screen brightness all the way up. After marking, the app locks the camera and waits 3 seconds, learning the screen's flicker, before it starts watching.</p>
-      <p>Point the phone at the target and start the camera. You can mark the target while holding the phone; after marking, set it down and the app finds the target again.</p>
-      <p class="note">After marking, the app reads only the target area, except for one wider look right after you set the phone down (and when you tap Re-find). No images are saved. The app keeps hit positions and times only.</p>
+      <p class="notProj">Point the phone at the target and start the camera. You can mark the target while holding the phone; after marking, set it down and the app finds the target again.</p>
+      <p class="note notProj">After marking, the app reads only the target area, except for one wider look right after you set the phone down (and when you tap Re-find). No images are saved. The app keeps hit positions and times only.</p>
       <div class="row" style="margin-top:16px">
         <button class="btn grow" id="camBtn">Start camera</button>
         <button class="btn ghost" id="testBtn">Try without camera</button>
@@ -139,6 +153,10 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
         </div>
       </div>
     </div>
+    <div id="projAim" class="projAim hidden">
+      <p id="projMsg">Point the phone so the whole projected picture is in view, and set it down where it will sit. Then tap Find the projection. The wall flashes a white rectangle and the app lines itself up.</p>
+      <div class="row"><button class="btn grow" id="projFind">Find the projection</button></div>
+    </div>
     <div id="settle" class="settle hidden">
       <p id="settleMsg">Set the phone down where it will sit. When it's still, the app finds the target again.</p>
       <div class="row">
@@ -160,6 +178,14 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
       <button data-reps="5" aria-pressed="true">5 rounds</button>
       <button data-reps="10" aria-pressed="false">10 rounds</button>
       <button data-reps="20" aria-pressed="false">20 rounds</button>
+    </div>
+    <div class="projOnly hidden">
+      <div class="seg layouts4" id="layoutSeg" role="group" aria-label="Wall targets">
+        <button data-layout="bull1" aria-pressed="false">1 bull</button>
+        <button data-layout="round3" aria-pressed="true">3 round</button>
+        <button data-layout="sil3" aria-pressed="false">3 people</button>
+        <button data-layout="mix6" aria-pressed="false">6 mixed</button>
+      </div>
     </div>
     <div class="readout" aria-live="polite"><div id="big">–</div><div id="sub"></div></div>
     <div class="row">
@@ -228,7 +254,7 @@ const flip = { base: null, count: 0, t0: 0, quietUntil: 0, state: 0 };
 const fireI = new Int32Array(6000), fireS = new Float32Array(6000);   // this frame's firing pixels and their strength
 let learnUntil = 0;   // non-screen targets: a short look at each pixel's normal jitter before watching
 let bgN = new Float32Array(S * S), armUntil = 0, armMsg = '', lockDone = false;   // bgN: per-pixel flicker level (screen mode)
-const cfg = { target: 'box', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
+const cfg = { target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
 const mask = new Uint8Array(S * S);
 for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) mask[v * S + u] = Math.hypot(u + .5 - S / 2, v + .5 - S / 2) < S * 0.47 ? 1 : 0;
 let col = {};
@@ -279,25 +305,273 @@ const blip = ok => ok ? (tone(1200, 0.06, 0, 0.18), tone(1600, 0.08, 0.08, 0.18)
 
 /* ---------- Target type ---------- */
 function showScreenCtl() {
-  const can = cfg.target !== 'box';             // the light box glows by itself; screen mode is for drawn targets and bullseyes
-  if (!can) { cfg.screen = false; $('screenChk').checked = false; }
+  const can = cfg.target !== 'box' && !cfg.proj;  // the light box glows by itself; screen mode is for drawn targets and bullseyes
+  if (cfg.proj) cfg.screen = true;               // a projected picture always gets the screen treatment
+  else if (!can) { cfg.screen = false; $('screenChk').checked = false; }
   document.querySelectorAll('.screenCtl').forEach(x => x.classList.toggle('hidden', !can));
   document.querySelectorAll('.screenOnly').forEach(x => x.classList.toggle('hidden', !cfg.screen));
-  document.querySelectorAll('.drawOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'draw'));
+  document.querySelectorAll('.drawOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'draw' || cfg.proj));
+  document.querySelectorAll('.projOnly').forEach(x => x.classList.toggle('hidden', !cfg.proj));
+  document.querySelectorAll('.notProj').forEach(x => x.classList.toggle('hidden', cfg.proj));
 }
 $('screenChk').onchange = e => { cfg.screen = e.target.checked; showScreenCtl(); };
-document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = () => {
-  cfg.target = b.dataset.target;
+document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = () => selectTarget(b.dataset.target));
+// Projector mode runs on the drawn-targets machinery: the targets come from the wall layout instead of
+// being placed by hand, and the watched area comes from the projection's flashed rectangle.
+function selectTarget(t) {
+  cfg.proj = t === 'proj';
+  cfg.target = cfg.proj ? 'draw' : t;
   showScreenCtl();
-  document.querySelectorAll('.seg button[data-target]').forEach(x => x.setAttribute('aria-pressed', x === b));
+  document.querySelectorAll('.seg button[data-target]').forEach(x => x.setAttribute('aria-pressed', x.dataset.target === t));
   document.querySelectorAll('.boxOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'box'));
   document.querySelectorAll('.bullOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'bull' && cfg.target !== 'draw'));
+}
+
+/* ---------- Projector wall link ----------
+   The phone stays in charge (detection, scoring, drills). It tells the wall page what to draw through a
+   small relay on this app's Worker: target layouts, hit positions, the called target, calibration flashes
+   and the drill text. Messages carry coordinates and text only. Wall positions are fractions of the wall
+   page (x across, y down); target shapes are in units of the wall's height, so circles stay round. */
+const PM = 0.06;                     // inset of the flashed calibration rectangle, as a fraction of each side
+const wall = { ws: null, code: '', aspect: 16 / 9, open: false, peers: 0, id: 0, ack: 0, waits: new Map(), retry: 0 };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+$('wallUrl').textContent = `${location.host}/w`;
+function updWall(txt) {
+  $('wallState').textContent = txt || (!wall.code ? 'Not connected to a wall.' : !wall.open ? `Connecting to wall ${wall.code}…`
+    : wall.peers ? `Connected to wall ${wall.code}.` : `Code ${wall.code}: waiting for the wall page. Is it open on the projector computer?`);
+}
+function connectWall(code) {
+  code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (!/^[A-Z0-9]{4,8}$/.test(code)) { updWall('Type the code shown on the wall (4 letters and numbers).'); return; }
+  if (wall.ws) { wall.ws.onclose = null; try { wall.ws.close(); } catch (e) {} }
+  clearTimeout(wall.retry);
+  wall.code = code; wall.open = false; wall.peers = 0; $('wallCode').value = code;
+  let ws;
+  try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${code}?role=phone`); }
+  catch (e) { updWall(`Couldn't open the link (${e.message}).`); return; }
+  wall.ws = ws; updWall();
+  ws.onopen = () => { wall.open = true; wallSend({ t: 'hi' }); updWall(); logd(`wall link open, code ${code}`); };
+  ws.onclose = () => {
+    if (wall.open) logd('wall link closed, retrying');
+    wall.open = false; wall.peers = 0; updWall();
+    wall.retry = setTimeout(() => { if (wall.code === code) connectWall(code); }, 2000);
+  };
+  ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } onWallMsg(m); };
+}
+$('wallConnect').onclick = () => connectWall($('wallCode').value);
+$('wallCode').addEventListener('keydown', e => { if (e.key === 'Enter') connectWall($('wallCode').value); });
+function onWallMsg(m) {
+  if (m.t === 'peers') {
+    const had = wall.peers; wall.peers = m.wall; updWall();
+    if (m.wall && !had) { wallSend({ t: 'hi' }); logd('wall page connected'); }
+    if (!m.wall && had) logd('wall page disconnected');
+    if (cfg.proj && !calibrated && video) hintCorner();
+  } else if (m.t === 'hello') {
+    const changed = calibrated && cfg.proj && !testMode && Math.abs(m.aspect - wall.aspect) > 0.01;
+    wall.aspect = m.aspect; wall.peers = Math.max(1, wall.peers); updWall();
+    if (changed) { $('hint').textContent = 'The wall page changed size. Tap Re-find to line up again.'; logd(`wall page is now ${m.w}x${m.h}; needs Re-find`); }
+    else if (calibrated && cfg.proj) wallSync();            // a reloaded wall page gets the targets back
+    if (cfg.proj && !calibrated && video) hintCorner();
+  } else if (m.t === 'drawn') {
+    const w = wall.waits.get(m.id); if (w) { wall.waits.delete(m.id); w(); }
+    // The change is on the wall now. Give the projector and camera a moment, then watch again.
+    if (m.id === wall.ack && calibrated) dotQuiet = performance.now() + 350;
+  }
+}
+function wallSend(o) { if (wall.ws && wall.ws.readyState === 1) { wall.ws.send(JSON.stringify(o)); return true; } return false; }
+// A change inside the watched area (targets, hit marks, the called target). Detection pauses until the
+// wall confirms it's drawn, so the change isn't read as a shot.
+function wallShow(o) {
+  if (!cfg.proj) return;
+  o.id = ++wall.id;
+  if (!wallSend(o)) return;
+  if (calibrated && video) { wall.ack = o.id; dotQuiet = Math.max(dotQuiet, performance.now() + 1500); }
+}
+// Same, but waits for the wall to confirm it's on screen.
+function wallReq(o, ms = 3000) {
+  return new Promise((res, rej) => {
+    o.id = ++wall.id;
+    if (!wallSend(o)) return rej(new Error('not connected to the wall'));
+    const t = setTimeout(() => { wall.waits.delete(o.id); rej(new Error('the wall page did not answer')); }, ms);
+    wall.waits.set(o.id, () => { clearTimeout(t); res(); });
+  });
+}
+function wallStatus() {
+  if (!cfg.proj || !wall.open) return;
+  clearTimeout(wallStatus._t);
+  wallStatus._t = setTimeout(() => wallSend({ t: 'status', big: $('big').textContent, sub: $('sub').textContent }), 30);
+}
+function wallSync() { wallShow({ t: 'layout', shapes: shapesMark, rings: cfg.rings }); wallStatus(); }
+
+// Watched area on the wall (the flashed rectangle), in wall-height units.
+function projRect() { const A = wall.aspect; return { x: PM * A, y: PM, w: (1 - 2 * PM) * A, h: 1 - 2 * PM }; }
+function projPreset(name) {
+  const R = projRect(), mid = R.y + R.h / 2, cols = n => Array.from({ length: n }, (_, i) => R.x + R.w * (i + 0.5) / n);
+  const C = (cx, cy, s) => ({ type: 'circle', cx, cy, s, rot: 0 }), P = (cx, cy, s) => ({ type: 'sil', cx, cy, s, rot: 0 });
+  if (name === 'bull1') return [C(R.x + R.w / 2, mid, R.h * 0.42)];
+  if (name === 'round3') { const s = Math.min(R.h * 0.36, R.w / 6 * 0.86); return cols(3).map(x => C(x, mid, s)); }
+  if (name === 'sil3') { const s = Math.min(R.h * 0.44, R.w / 3 / 0.94 * 0.8); return cols(3).map(x => P(x, mid + s * 0.02, s)); }
+  const col = R.w / 6, r = Math.min(R.h * 0.17, col * 0.8), sp = Math.min(R.h * 0.27, col / 0.47 * 0.9);   // 6 mixed
+  return cols(6).map((x, i) => i % 2 ? P(x, R.y + R.h - sp - R.h * 0.02, sp) : C(x, R.y + r + R.h * 0.08, r));
+}
+function setLayout(name) {
+  cfg.layout = name;
+  document.querySelectorAll('#layoutSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.layout === name));
+  drawRect = projRect(); shapesMark = projPreset(name).sort((a, b) => a.cx - b.cx);   // numbered left to right
+  sizeView(); updateCalloutTab(); hits = [];
+  wallShow({ t: 'layout', shapes: shapesMark, rings: cfg.rings });
+  render();
+}
+document.querySelectorAll('#layoutSeg button').forEach(b => b.onclick = () => {
+  if (running()) return;
+  setLayout(b.dataset.layout);
+  if (calibrated) selectMode(G.mode);
 });
+
+/* ---------- Finding the projection ----------
+   The wall shows black, then a white rectangle inset PM from its edges. The difference between the two
+   looks is the rectangle; its four corners give the target lock directly (with perspective). This is one
+   downscaled, brightness-only look at the whole camera picture, discarded right after, like Re-find. */
+function findQuad(A, B, w, h) {
+  const n = w * h; let D = new Float32Array(n);
+  for (let i = 0; i < n; i++) D[i] = B[i] > A[i] ? B[i] - A[i] : 0;
+  D = Align.blur(D, w, h, 1);
+  const smp = []; for (let i = 0; i < n; i += 5) smp.push(D[i]); smp.sort((a, b) => a - b);
+  const hi = smp[Math.floor(smp.length * 0.995)];
+  if (hi < 20) return { error: 'the white rectangle wasn\'t seen' };
+  const thr = Math.max(12, hi * 0.4), lab = new Int32Array(n), stack = new Int32Array(n), sizes = [0];
+  for (let i = 0; i < n; i++) {
+    if (lab[i] || D[i] < thr) continue;
+    const id = sizes.length; let sp = 0, cnt = 0; stack[sp++] = i; lab[i] = id;
+    while (sp) {
+      const j = stack[--sp], x = j % w; cnt++;
+      if (x > 0 && !lab[j - 1] && D[j - 1] >= thr) { lab[j - 1] = id; stack[sp++] = j - 1; }
+      if (x < w - 1 && !lab[j + 1] && D[j + 1] >= thr) { lab[j + 1] = id; stack[sp++] = j + 1; }
+      if (j >= w && !lab[j - w] && D[j - w] >= thr) { lab[j - w] = id; stack[sp++] = j - w; }
+      if (j < n - w && !lab[j + w] && D[j + w] >= thr) { lab[j + w] = id; stack[sp++] = j + w; }
+    }
+    sizes.push(cnt);
+  }
+  const big = Math.max(...sizes), keep = sizes.map(c => c >= Math.max(30, big * 0.08));
+  const K = new Uint8Array(n); let total = 0, ex = [[1e9, 0, 0], [-1e9, 0, 0], [-1e9, 0, 0], [-1e9, 0, 0]];   // TL, TR, BR, BL
+  for (let i = 0; i < n; i++) {
+    if (!lab[i] || !keep[lab[i]]) continue;
+    K[i] = 1; total++;
+    const x = i % w, y = (i / w) | 0;
+    if (x + y < ex[0][0]) ex[0] = [x + y, x, y];
+    if (x - y > ex[1][0]) ex[1] = [x - y, x, y];
+    if (x + y > ex[2][0]) ex[2] = [x + y, x, y];
+    if (y - x > ex[3][0]) ex[3] = [y - x, x, y];
+  }
+  if (total < n * 0.01) return { error: 'the white rectangle looked too small; move closer or zoom in' };
+  let pts = ex.map(e => [e[1], e[2]]);
+  const area = Q => Math.abs(Q.reduce((a, p, i) => { const q = Q[(i + 1) % 4]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+  const fill = total / Math.max(1, area(pts));
+  if (fill < 0.75 || fill > 1.25) return { error: `the bright area wasn't a clean rectangle (fill ${fill.toFixed(2)}); glare or another light?` };
+  for (let i = 0; i < 4; i++) {
+    const [x0, y0] = pts[i], [x1, y1] = pts[(i + 1) % 4], [x2, y2] = pts[(i + 2) % 4];
+    if ((x1 - x0) * (y2 - y1) - (y1 - y0) * (x2 - x1) <= 0) return { error: 'the bright area had the wrong shape' };
+  }
+  if (pts.some(([x, y]) => x < 2 || y < 2 || x > w - 3 || y > h - 3)) return { error: 'part of the picture is out of view' };
+  // Refine: fit a straight line to each edge's boundary pixels and intersect neighbouring edges.
+  const cx = pts.reduce((a, p) => a + p[0], 0) / 4, cy = pts.reduce((a, p) => a + p[1], 0) / 4, lines = [];
+  for (let s = 0; s < 4; s++) {
+    const [ax, ay] = pts[s], [bx, by] = pts[(s + 1) % 4], L = Math.hypot(bx - ax, by - ay), ux = (bx - ax) / L, uy = (by - ay) / L;
+    let sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0, c = 0;
+    const x0 = Math.max(1, Math.min(ax, bx) - 4), x1 = Math.min(w - 2, Math.max(ax, bx) + 4), y0 = Math.max(1, Math.min(ay, by) - 4), y1 = Math.min(h - 2, Math.max(ay, by) + 4);
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const i = y * w + x;
+      if (!K[i] || (K[i - 1] && K[i + 1] && K[i - w] && K[i + w])) continue;     // boundary pixels only
+      const t = ((x - ax) * ux + (y - ay) * uy) / L, d = Math.abs((x - ax) * uy - (y - ay) * ux);
+      if (t < 0.12 || t > 0.88 || d > 3) continue;
+      sx += x; sy += y; sxx += x * x; syy += y * y; sxy += x * y; c++;
+    }
+    if (c < 8) { lines.length = 0; break; }
+    const mx = sx / c, my = sy / c, a = sxx / c - mx * mx, b = sxy / c - mx * my, d2 = syy / c - my * my;
+    const ang = 0.5 * Math.atan2(2 * b, a - d2), dx = Math.cos(ang), dy = Math.sin(ang);
+    let nx = -dy, ny = dx; if ((mx - cx) * nx + (my - cy) * ny < 0) { nx = -nx; ny = -ny; }
+    lines.push({ px: mx + nx * 0.5, py: my + ny * 0.5, dx, dy });       // boundary pixels sit half a pixel inside the edge
+  }
+  let refined = false;
+  if (lines.length === 4) {
+    const R = pts.map((p, i) => {
+      const l1 = lines[(i + 3) % 4], l2 = lines[i], den = l1.dx * l2.dy - l1.dy * l2.dx;
+      if (Math.abs(den) < 1e-6) return null;
+      const t = ((l2.px - l1.px) * l2.dy - (l2.py - l1.py) * l2.dx) / den;
+      return [l1.px + l1.dx * t, l1.py + l1.dy * t];
+    });
+    if (R.every((q, i) => q && Math.hypot(q[0] - pts[i][0], q[1] - pts[i][1]) < 5)) { pts = R; refined = true; }
+  }
+  return { pts, fill, hi, refined };
+}
+
+let calBusy = false;
+function startProjAim() {
+  if (running()) finish();
+  armUntil = 0; if (lockDone) { lockDone = false; unlockCamera(); }
+  calibrated = false; settling = false; corners = []; drag = null; map = null; bull = null; tpl = null; pending = null;
+  poseMap = p => p.slice(); shapes = []; selShape = -1; frozen = false;
+  srcCv.classList.remove('hidden'); $('markBar').classList.remove('hidden'); $('projAim').classList.remove('hidden');
+  $('settle').classList.add('hidden'); view.classList.add('hidden'); $('range').classList.add('hidden');
+  $('projMsg').textContent = 'Point the phone so the whole projected picture is in view, and set it down where it will sit. Then tap Find the projection. The wall flashes a white rectangle and the app lines itself up.';
+  $('hint').classList.remove('hidden'); hintCorner();
+}
+$('projFind').onclick = () => projCalibrate();
+async function projCalibrate() {
+  if (calBusy || !video) return;
+  const say = t => { $('projMsg').textContent = t; $('hint').textContent = t; };
+  if (!wall.open || !wall.peers) { say('Not connected to the wall page. Open it on the projector computer and connect with its code first.'); return; }
+  calBusy = true; $('projFind').disabled = true; $('refindBtn').disabled = true;
+  if (running()) finish();
+  calibrated = false; armUntil = 0;
+  if (lockDone) { lockDone = false; await unlockCamera(); }
+  say('Finding the projection. Keep the phone still…');
+  const t0 = performance.now();
+  try {
+    const fw = 640, fh = Math.round(video.videoHeight * fw / video.videoWidth);
+    const grab = async () => {                    // average a few frames: steadier, and evens out projector flicker
+      const acc = new Float32Array(fw * fh);
+      for (let k = 0; k < 4; k++) {
+        if (k) await sleep(50);
+        let c = scaled(video, fw, fh); const g = grayOf(c); c.width = c.height = 0; c = null;
+        for (let i = 0; i < g.length; i++) acc[i] += g[i] / 4;
+      }
+      return acc;
+    };
+    await wallReq({ t: 'cal', mode: 'black', m: PM }); await sleep(700); const A = await grab();
+    await wallReq({ t: 'cal', mode: 'white', m: PM }); await sleep(700); const B = await grab();
+    await wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
+    const q = findQuad(A, B, fw, fh);
+    A.fill(0); B.fill(0);                           // discard the wide look
+    if (q.error) throw new Error(q.error);
+    const kx = video.videoWidth / fw, ky = video.videoHeight / fh;
+    corners = q.pts.map(([x, y]) => [(x + 0.5) * kx, (y + 0.5) * ky]);
+    logd(`projection found in ${Math.round(performance.now() - t0)}ms: corners ${corners.map(c => c.map(Math.round).join(',')).join('  ')}, fill ${q.fill.toFixed(2)}, contrast ${q.hi.toFixed(0)}, ${q.refined ? 'edges fitted' : 'corner pixels only'}`);
+    tpl = null; bull = null; poseMap = p => p.slice();
+    cleanCtx.clearRect(0, 0, cleanCv.width, cleanCv.height); sctx.clearRect(0, 0, srcCv.width, srcCv.height);
+    srcCv.classList.add('hidden'); $('markBar').classList.add('hidden'); $('projAim').classList.add('hidden');
+    setLayout(cfg.layout);
+    armTarget('Projection found. Fire one sighting shot to check that hits land where you aimed.');
+  } catch (e) {
+    logd(`projection not found: ${e.message}`);
+    wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
+    startProjAim();
+    say(`Couldn't find the projection: ${e.message}. Make sure the whole picture is in view and the room isn't too bright, then try again.`);
+  } finally { calBusy = false; $('projFind').disabled = false; $('refindBtn').disabled = false; }
+}
 
 /* ---------- Camera ---------- */
 const CORNERS = ['top-left', 'top-right', 'bottom-right', 'bottom-left'];
 const needPts = () => cfg.target === 'bull' ? 2 : 4;
 function hintCorner() {
+  $('freezeBtn').classList.toggle('hidden', cfg.proj);
+  if (cfg.proj) {
+    $('undoBtn').classList.add('hidden');
+    document.querySelectorAll('.drawCtl,.bullCtl').forEach(x => x.classList.add('hidden'));
+    $('hint').textContent = wall.open && wall.peers ? 'Zoom so the projected picture fills most of the view, with a little room around it.'
+      : 'Not connected to the wall page yet. Open it on the projector computer; this connects by itself once it is up.';
+    return;
+  }
   const drawing = cfg.target === 'draw';
   $('undoBtn').classList.toggle('hidden', drawing);
   document.querySelectorAll('.drawCtl').forEach(x => x.classList.toggle('hidden', !drawing));
@@ -419,7 +693,8 @@ $('camBtn').onclick = async () => {
 $('testBtn').onclick = () => {
   ensureAudio();
   testMode = true; calibrated = true; cfg.tap = true; $('tap').checked = true;
-  if (cfg.target === 'draw') {               // a sample wall: three round targets above three silhouettes
+  if (cfg.proj) setLayout(cfg.layout);        // the wall's targets; taps show up on the wall too if it's connected
+  else if (cfg.target === 'draw') {          // a sample wall: three round targets above three silhouettes
     drawRect = { x: 0, y: 0, w: 1600, h: 900 };
     shapesMark = [[250, 220, 'circle', 150], [500, 640, 'sil', 230], [750, 220, 'circle', 150], [1000, 640, 'sil', 230], [1250, 220, 'circle', 150], [1450, 640, 'sil', 230]]
       .map(([cx, cy, type, s]) => ({ type, cx, cy, s, rot: 0 }));
@@ -435,6 +710,7 @@ $('testBtn').onclick = () => {
 
 /* ---------- Marking ---------- */
 function startMarking() {
+  if (cfg.proj) { startProjAim(); return; }
   if (running()) finish();
   armUntil = 0; if (lockDone) { lockDone = false; unlockCamera(); }
   if (shapesMark.length) shapes = shapesMark.map(s => movedShape(s, poseMap));   // keep drawn targets, moved to where re-find last saw them
@@ -878,6 +1154,7 @@ function setRings(n) {
   document.querySelectorAll('.ringsIn').forEach(i => i.value = n);
   document.querySelectorAll('.ringsOut').forEach(o => o.textContent = `${n} rings`);
   if (!calibrated) { hintCorner(); return; }
+  if (cfg.proj) { wallShow({ t: 'layout', shapes: shapesMark, rings: n }); hits = []; render(); return; }
   if (!bull || !tpl) { render(); return; }
   // After marking: resize the watched area around the same bullseye, wherever re-find put it.
   tpl.markCorners = bullSquare(bull, n);
@@ -1189,7 +1466,7 @@ function beginSettle() {
 }
 $('findNow').onclick = () => refind('button');
 $('skipFind').onclick = () => { stopSettle(); poseMap = p => p.slice(); corners = tpl.markCorners.map(poseMap); armTarget('Target locked where you marked it.'); };
-$('refindBtn').onclick = () => { if (running()) finish(); beginSettle(); refind('button'); };
+$('refindBtn').onclick = () => { if (cfg.proj) { projCalibrate(); return; } if (running()) finish(); beginSettle(); refind('button'); };
 function stopSettle() { clearInterval(settleTimer); settling = false; $('settle').classList.add('hidden'); }
 
 function grayOf(cv) {
@@ -1293,7 +1570,7 @@ function tick(now) {
 function frame(now) {
   frames++;
   if (now - fpsT > 1000) {
-    $('status').textContent = `Camera on, ${Math.round(frames * 1000 / (now - fpsT))} fps` + (calibrated && cfg.target === 'box' ? `, color ${colorM.toFixed(2)}` : '');
+    $('status').textContent = `Camera on, ${Math.round(frames * 1000 / (now - fpsT))} fps` + (calibrated && cfg.target === 'box' ? `, color ${colorM.toFixed(2)}` : '') + (cfg.proj ? (wall.open && wall.peers ? ', wall linked' : ', wall not linked') : '');
     frames = 0; fpsT = now;
   }
   if (settling) return;                     // nothing is read while waiting for the phone to settle
@@ -1462,16 +1739,19 @@ function onHit(x, y, t, boxHit, posUnknown) {
   const d = Math.hypot(x - S / 2, y - S / 2);
   if (boxHit === true && (posUnknown || d > S * 0.05)) { x = S / 2; y = S / 2; }
   if (cfg.target === 'bull') { score = ringScore(x, y); hit = score > 0; }
-  let tgt = -1, zone = null;
+  let tgt = -1, zone = null, X = 0, Y = 0;
   if (cfg.target === 'draw' && drawRect) {
-    // The watched rectangle maps straight onto the marking-time camera picture, so test the shapes there.
-    const X = drawRect.x + x / S * drawRect.w, Y = drawRect.y + y / S * drawRect.h;
+    // The watched rectangle maps straight onto the marking-time camera picture (or, for a projector, onto
+    // the wall's flashed rectangle), so test the shapes there.
+    X = drawRect.x + x / S * drawRect.w; Y = drawRect.y + y / S * drawRect.h;
     let best = null;
     shapesMark.forEach((s, i) => { const r = shapeHit(s, X, Y); if (r && (!best || r.score > best.score)) best = { ...r, i }; });
     score = best ? best.score : 0; hit = !!best; tgt = best ? best.i : -1; zone = best ? best.zone : null;
     logd(`shot ${best ? `on target ${tgt + 1}, ${zone === String(score) ? 'ring ' + score : 'zone ' + zone} (${score})` : 'missed every target'}`);
   }
-  handleHit({ x, y, hit, t, score, tgt, zone });
+  const live = G.phase === 'live', call = G.call;
+  const took = handleHit({ x, y, hit, t, score, tgt, zone });
+  if (cfg.proj && took) wallShow({ t: 'hit', x: X / wall.aspect, y: Y, ok: hit && !(G.mode === 'callout' && live && tgt !== call) });
   render();
 }
 
@@ -1584,8 +1864,8 @@ const running = () => !['idle', 'done'].includes(G.phase);
 
 function clearTimers() { G.timers.forEach(id => { clearTimeout(id); clearInterval(id); }); G.timers = []; }
 function later(fn, ms) { G.timers.push(setTimeout(fn, ms)); }
-function setBig(t, live = false) { $('big').textContent = t; $('big').classList.toggle('live', live); }
-function setSub(t) { $('sub').textContent = t; }
+function setBig(t, live = false) { $('big').textContent = t; $('big').classList.toggle('live', live); if (!live) wallStatus(); }
+function setSub(t) { $('sub').textContent = t; wallStatus(); }
 function logLine(a, b) {
   const li = document.createElement('li'), s1 = document.createElement('span'), s2 = document.createElement('span');
   s1.textContent = a; s2.textContent = b; li.append(s1, s2); $('log').prepend(li);
@@ -1603,6 +1883,7 @@ function selectMode(m) {
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
   $('roundsSeg').classList.toggle('hidden', !timedMode(m));
   setBig('–'); setSub(descFor(m)); $('log').replaceChildren(); render();
+  wallShow({ t: 'clear' });
 }
 function lockTabs(on) {
   document.querySelectorAll('.tabs button').forEach(b => b.disabled = on && b.dataset.mode !== G.mode);
@@ -1613,7 +1894,7 @@ $('goBtn').onclick = () => running() ? finish() : startDrill();
 
 function startDrill() {
   ensureAudio(); clearTimers();
-  hits = []; $('log').replaceChildren();
+  hits = []; $('log').replaceChildren(); wallShow({ t: 'clear' });
   Object.assign(G, { reps: [], shots: 0, hitN: 0, points: 0 });
   $('goBtn').textContent = 'Stop'; lockTabs(true);
   if (G.mode === 'free') { G.phase = 'free'; setBig('0'); setSub('No shots yet. Fire when ready.'); }
@@ -1624,10 +1905,12 @@ function startDrill() {
 function nextRep() {
   clearTimers();
   const callout = G.mode === 'callout';
+  if (callout && G.reps.length) wallShow({ t: 'call', n: -1 });
   G.phase = 'waiting'; G.call = -1; setBig('Ready'); render();
   setSub(`Round ${G.reps.length + 1} of ${cfg.reps}. ${callout ? 'Wait for the call.' : 'Wait for the beep.'}`);
   const goLive = () => {
     G.beepAt = performance.now(); G.phase = 'live';
+    if (callout) wallShow({ t: 'call', n: G.call });          // the called target lights up on the wall too
     setSub(callout ? `Target ${G.call + 1}!` : 'Fire.'); render();
     const run = () => { if (G.phase !== 'live') return; setBig(((performance.now() - G.beepAt) / 1000).toFixed(2), true); requestAnimationFrame(run); };
     run();
@@ -1645,7 +1928,7 @@ function nextRep() {
 }
 
 function handleHit(h) {
-  if (!['idle', 'free', 'waiting', 'live'].includes(G.phase)) return;  // ignore while resetting
+  if (!['idle', 'free', 'waiting', 'live'].includes(G.phase)) return false;  // ignore while resetting
   hits.push(h); if (hits.length > 40) hits.shift();
   switch (G.phase) {
     case 'idle': setSub(h.tgt != null && cfg.target === 'draw' ? `Sighting shot: ${shotText(h)}.` : h.score != null ? `Sighting shot: ${h.score ? h.score : 'outside the target'}.` : h.hit ? 'Sighting shot: hit.' : 'Sighting shot: laser seen, but the box did not register a hit.'); break;
@@ -1670,6 +1953,7 @@ function handleHit(h) {
       recordRep(r); break;
     }
   }
+  return true;
 }
 function shotText(h) { return h.tgt >= 0 ? `target ${h.tgt + 1}, ${/^\d+$/.test(h.zone) ? 'ring ' : 'zone '}${h.zone} (${h.score})` : 'missed'; }
 
@@ -1718,6 +2002,7 @@ function finish() {
     if (!G.reps.length) s.skip = true;
   }
   G.phase = 'done'; $('goBtn').textContent = 'Start drill'; lockTabs(false);
+  if (G.mode === 'callout') wallShow({ t: 'call', n: -1 });
   if (!s.skip) saveSession(s);
   render();
 }
@@ -1773,6 +2058,10 @@ $('clearHist').onclick = async () => {
 };
 loadHistory();
 logd(`ready, ${navigator.userAgent}`);
+{ // Opened from the wall's QR code: go straight to projector mode and connect.
+  const qWall = new URLSearchParams(location.search).get('wall');
+  if (qWall) { selectTarget('proj'); connectWall(qWall); }
+}
 if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
   navigator.serviceWorker.register('sw.js').then(() => logd('offline support on'), e => logd('service worker failed ' + e.message));
 }
