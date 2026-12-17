@@ -1,0 +1,317 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dry Fire Coach · Wall</title>
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="icon-192.png" type="image/png">
+<style>
+html,body{margin:0;height:100%;background:#000;overflow:hidden;color:#AEB7C0;font:16px/1.45 Barlow,system-ui,sans-serif}
+#cv{display:block;position:fixed;inset:0;width:100vw;height:100vh}
+body.idle{cursor:none}
+#pair{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:#000}
+#pair.hidden{display:none}
+.card{display:grid;grid-template-columns:auto auto;gap:28px 44px;align-items:center;max-width:92vw}
+.card h1{grid-column:1/-1;margin:0;font:700 clamp(28px,4vw,52px)/1 'Barlow Condensed','Arial Narrow',sans-serif;color:#E4E9EE}
+#qr{background:#fff;padding:14px;border-radius:8px;width:min(34vh,34vw);height:min(34vh,34vw);image-rendering:pixelated}
+.side p{margin:0 0 10px;font-size:clamp(15px,1.6vw,22px)}
+#code{font:700 clamp(56px,9vw,120px)/1 'Barlow Condensed','Arial Narrow',ui-monospace,monospace;letter-spacing:.12em;color:#fff;margin:6px 0 18px}
+#url{font-size:clamp(13px,1.2vw,17px);color:#7D8791;word-break:break-all}
+#st{color:#7D8791}
+button{font:600 18px Barlow,sans-serif;padding:12px 22px;border-radius:8px;border:1px solid #E4E9EE;background:#E4E9EE;color:#000;cursor:pointer}
+button:focus-visible{outline:3px solid #FF4D40;outline-offset:2px}
+</style>
+</head>
+<body>
+<canvas id="cv"></canvas>
+<div id="pair">
+  <div class="card">
+    <h1>Dry Fire Coach · Wall</h1>
+    <canvas id="qr" width="1" height="1" aria-label="QR code that opens the app on your phone"></canvas>
+    <div class="side">
+      <p>Scan with your phone, or open the app, choose <b>Projector</b> and type:</p>
+      <div id="code">····</div>
+      <p id="url"></p>
+      <p><button id="fs" autofocus>Full screen</button> <span id="okHint" style="color:#7D8791">or press OK on the remote</span></p>
+      <p id="st">Connecting…</p>
+    </div>
+  </div>
+</div>
+<script>
+// Minimal QR code encoder: byte mode, error correction level M, versions 1-10 (up to 213 bytes).
+// Returns a square array of booleans (true = dark). Quiet zone not included.
+function makeQR(text) {
+  const bytes = Array.from(new TextEncoder().encode(text));
+  // [total codewords, ec per block, [blocks, data per block], [blocks, data per block]]
+  const TABLE = [null,
+    [26, 10, [1, 16]], [44, 16, [1, 28]], [70, 26, [1, 44]], [100, 18, [2, 32]], [134, 24, [2, 43]],
+    [172, 16, [4, 27]], [196, 18, [4, 31]], [242, 22, [2, 38], [2, 39]], [292, 22, [3, 36], [2, 37]], [346, 26, [4, 43], [1, 44]]];
+  const ALIGN = [null, [], [6, 18], [6, 22], [6, 26], [6, 30], [6, 34], [6, 22, 38], [6, 24, 42], [6, 26, 46], [6, 28, 50]];
+  let ver = 0, cap = 0;
+  for (let v = 1; v <= 10; v++) {
+    const t = TABLE[v]; cap = t[2][0] * t[2][1] + (t[3] ? t[3][0] * t[3][1] : 0);
+    const bits = 4 + (v < 10 ? 8 : 16) + 8 * bytes.length;
+    if (bits <= cap * 8) { ver = v; break; }
+  }
+  if (!ver) throw new Error('Text too long for this QR encoder');
+  const T = TABLE[ver], size = ver * 4 + 17;
+
+  // Data bit stream
+  const bb = [];
+  const put = (val, n) => { for (let i = n - 1; i >= 0; i--) bb.push((val >>> i) & 1); };
+  put(4, 4); put(bytes.length, ver < 10 ? 8 : 16); bytes.forEach(b => put(b, 8));
+  put(0, Math.min(4, cap * 8 - bb.length));
+  while (bb.length % 8) bb.push(0);
+  for (let p = 0xEC; bb.length < cap * 8; p ^= 0xEC ^ 0x11) put(p, 8);
+  const data = []; for (let i = 0; i < bb.length; i += 8) { let b = 0; for (let j = 0; j < 8; j++) b = (b << 1) | bb[i + j]; data.push(b); }
+
+  // Reed-Solomon over GF(256), polynomial 0x11D
+  const EXP = new Array(512), LOG = new Array(256);
+  for (let i = 0, x = 1; i < 255; i++) { EXP[i] = x; LOG[x] = i; x <<= 1; if (x & 256) x ^= 0x11D; }
+  for (let i = 255; i < 512; i++) EXP[i] = EXP[i - 255];
+  const mul = (a, b) => a && b ? EXP[LOG[a] + LOG[b]] : 0;
+  const ecn = T[1];
+  let gen = [1];
+  for (let i = 0; i < ecn; i++) {
+    const g = new Array(gen.length + 1).fill(0);
+    gen.forEach((c, j) => { g[j] ^= c; g[j + 1] ^= mul(c, EXP[i]); });
+    gen = g;
+  }
+  const rs = blk => {
+    const r = new Array(ecn).fill(0);
+    blk.forEach(b => { const f = b ^ r.shift(); r.push(0); for (let j = 0; j < ecn; j++) r[j] ^= mul(gen[j + 1], f); });
+    return r;
+  };
+  const blocks = []; let k = 0;
+  [T[2], T[3]].forEach(gp => { if (gp) for (let i = 0; i < gp[0]; i++) { blocks.push(data.slice(k, k + gp[1])); k += gp[1]; } });
+  const ecs = blocks.map(rs), final = [], maxD = Math.max(...blocks.map(b => b.length));
+  for (let i = 0; i < maxD; i++) blocks.forEach(b => { if (i < b.length) final.push(b[i]); });
+  for (let i = 0; i < ecn; i++) ecs.forEach(e => final.push(e[i]));
+
+  // Function patterns
+  const M = Array.from({ length: size }, () => new Array(size).fill(false));
+  const F = Array.from({ length: size }, () => new Array(size).fill(false));
+  const fn = (x, y, d) => { M[y][x] = d; F[y][x] = true; };
+  for (let i = 0; i < size; i++) { fn(6, i, i % 2 === 0); fn(i, 6, i % 2 === 0); }
+  [[3, 3], [size - 4, 3], [3, size - 4]].forEach(([cx, cy]) => {
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const x = cx + dx, y = cy + dy, d = Math.max(Math.abs(dx), Math.abs(dy));
+      if (x >= 0 && y >= 0 && x < size && y < size) fn(x, y, d !== 2 && d !== 4);
+    }
+  });
+  const al = ALIGN[ver], na = al.length;
+  for (let i = 0; i < na; i++) for (let j = 0; j < na; j++) {
+    if ((i === 0 && j === 0) || (i === 0 && j === na - 1) || (i === na - 1 && j === 0)) continue;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) fn(al[i] + dx, al[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }
+  const drawFormat = mask => {
+    const d = (0 << 3) | mask;                         // level M = 00
+    let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412, bit = i => ((b >>> i) & 1) === 1;
+    for (let i = 0; i <= 5; i++) fn(8, i, bit(i));
+    fn(8, 7, bit(6)); fn(8, 8, bit(7)); fn(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) fn(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) fn(size - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) fn(8, size - 15 + i, bit(i));
+    fn(8, size - 8, true);
+  };
+  drawFormat(0);                                     // reserve the format areas
+  if (ver >= 7) {
+    let r = ver; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1F25);
+    const b = (ver << 12) | r;
+    for (let i = 0; i < 18; i++) { const d = ((b >>> i) & 1) === 1, a = size - 11 + i % 3, c = Math.floor(i / 3); fn(a, c, d); fn(c, a, d); }
+  }
+
+  // Data placement (zigzag)
+  let bi = 0;
+  for (let right = size - 1; right >= 1; right -= 2) {
+    if (right === 6) right = 5;
+    for (let vert = 0; vert < size; vert++) for (let j = 0; j < 2; j++) {
+      const x = right - j, up = ((right + 1) & 2) === 0, y = up ? size - 1 - vert : vert;
+      if (!F[y][x] && bi < final.length * 8) { M[y][x] = ((final[bi >>> 3] >>> (7 - (bi & 7))) & 1) === 1; bi++; }
+    }
+  }
+
+  const MASKS = [(x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x, y) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => x * y % 2 + x * y % 3 === 0,
+    (x, y) => (x * y % 2 + x * y % 3) % 2 === 0, (x, y) => ((x + y) % 2 + x * y % 3) % 2 === 0];
+  const applyMask = m => { for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!F[y][x] && MASKS[m](x, y)) M[y][x] = !M[y][x]; };
+  const penalty = () => {
+    let p = 0, dark = 0;
+    const line = get => {
+      let run = 1, s = '';
+      for (let i = 0; i < size; i++) {
+        s += get(i) ? '1' : '0';
+        if (i > 0) { if (get(i) === get(i - 1)) { run++; if (run === 5) p += 3; else if (run > 5) p++; } else run = 1; }
+      }
+      for (const pat of ['10111010000', '00001011101']) { let at = s.indexOf(pat); while (at >= 0) { p += 40; at = s.indexOf(pat, at + 1); } }
+    };
+    for (let y = 0; y < size; y++) line(i => M[y][i]);
+    for (let x = 0; x < size; x++) line(i => M[i][x]);
+    for (let y = 0; y < size - 1; y++) for (let x = 0; x < size - 1; x++) { const c = M[y][x]; if (c === M[y][x + 1] && c === M[y + 1][x] && c === M[y + 1][x + 1]) p += 3; }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (M[y][x]) dark++;
+    p += Math.floor(Math.abs(dark * 20 - size * size * 10) / (size * size)) * 10;
+    return p;
+  };
+  let best = 0, bestP = Infinity;
+  for (let m = 0; m < 8; m++) { applyMask(m); drawFormat(m); const p = penalty(); if (p < bestP) { bestP = p; best = m; } applyMask(m); }
+  applyMask(best); drawFormat(best);
+  return M;
+}
+</script>
+<script>
+// The projector page. It only draws what the phone tells it to (targets, hit marks, the called target,
+// calibration flashes) and confirms each change once it's on screen. All detection and scoring happen on
+// the phone. Messages carry coordinates and text only.
+const $ = id => document.getElementById(id);
+const cv = $('cv'), ctx = cv.getContext('2d');
+const ALPHA = 'ACDEFHJKMNPRTUVWXY3479';
+const SIL = {
+  head:  [[-0.17, -0.95], [0.17, -0.95], [0.2, -0.85], [0.2, -0.6], [0.14, -0.52], [-0.14, -0.52], [-0.2, -0.6], [-0.2, -0.85]],
+  body:  [[-0.1, -0.52], [0.1, -0.52], [0.12, -0.47], [0.4, -0.4], [0.47, -0.3], [0.47, 0.85], [0.33, 1], [-0.33, 1], [-0.47, 0.85], [-0.47, -0.3], [-0.4, -0.4], [-0.12, -0.47]],
+  headA: [[-0.11, -0.86], [0.11, -0.86], [0.11, -0.7], [-0.11, -0.7]],
+  A:     [[-0.15, -0.33], [0.15, -0.33], [0.15, 0.27], [-0.15, 0.27]],
+  C:     [[-0.3, -0.42], [0.3, -0.42], [0.3, 0.62], [-0.3, 0.62]]
+};
+const W = { layout: null, rings: 4, hits: [], call: -1, cal: null, m: 0.06, big: '', sub: '', phone: 0, paired: false, ws: null, wsOk: false };
+
+// Pairing code: kept in the address bar, so a reload keeps the same code.
+let code = (new URLSearchParams(location.search).get('room') || '').toUpperCase();
+if (!/^[A-Z0-9]{4,8}$/.test(code)) {
+  let r = Array.from({ length: 4 }, () => Math.floor(Math.random() * 256));
+  try { r = Array.from(crypto.getRandomValues(new Uint8Array(4))); } catch (e) {}
+  code = r.map(b => ALPHA[b % ALPHA.length]).join('');
+  history.replaceState(null, '', `${location.pathname}?room=${code}`);
+}
+const phoneUrl = `${location.origin}/?wall=${code}`;
+$('code').textContent = code;
+$('url').textContent = phoneUrl.replace(/^https?:\/\//, '');
+(function drawQR() {
+  let M; try { M = makeQR(phoneUrl); } catch (e) { $('qr').style.display = 'none'; return; }   // the typed code still works
+  const n = M.length, q = $('qr'), k = 8;
+  q.width = q.height = n * k; const c = q.getContext('2d');
+  c.fillStyle = '#fff'; c.fillRect(0, 0, n * k, n * k); c.fillStyle = '#000';
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) if (M[y][x]) c.fillRect(x * k, y * k, k, k);
+})();
+
+/* ---------- Connection ---------- */
+function connect() {
+  const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws/${code}?role=wall`);
+  W.ws = ws;
+  ws.onopen = () => { W.wsOk = true; setSt(); hello(); };
+  ws.onclose = () => { W.wsOk = false; W.phone = 0; setSt(); draw(); setTimeout(connect, 2000); };
+  ws.onerror = () => {};
+  ws.onmessage = e => { let m; try { m = JSON.parse(e.data); } catch (x) { return; } onMsg(m); };
+}
+function send(o) { if (W.ws && W.ws.readyState === 1) W.ws.send(JSON.stringify(o)); }
+const hello = () => send({ t: 'hello', aspect: innerWidth / innerHeight, w: innerWidth, h: innerHeight });
+function setSt() {
+  $('st').textContent = !W.wsOk ? 'Connecting to the relay…' : W.phone ? 'Phone connected.' : 'Waiting for the phone…';
+  $('pair').classList.toggle('hidden', W.paired && W.phone > 0 || (W.paired && !!W.layout));
+}
+
+function onMsg(m) {
+  switch (m.t) {
+    case 'peers': {
+      const had = W.phone; W.phone = m.phone;
+      if (m.phone && !had) hello();
+      if (m.phone) W.paired = true;
+      setSt(); draw(); return;
+    }
+    case 'hi': W.paired = true; hello(); setSt(); break;
+    case 'layout': W.layout = m.shapes || []; W.rings = m.rings || 4; W.hits = []; W.call = -1; W.paired = true; setSt(); break;
+    case 'hit': W.hits.push({ x: m.x, y: m.y, ok: !!m.ok }); if (W.hits.length > 40) W.hits.shift(); break;
+    case 'clear': W.hits = []; W.call = -1; break;
+    case 'call': W.call = m.n; break;
+    case 'cal': W.cal = m.mode === 'off' ? null : m.mode; if (m.m) W.m = m.m; W.paired = true; setSt(); break;
+    case 'status': W.big = m.big || ''; W.sub = m.sub || ''; break;
+    default: return;
+  }
+  draw();
+  // Confirm once the change is actually on screen (two frames later), so the phone knows when to look.
+  if (m.id != null) requestAnimationFrame(() => requestAnimationFrame(() => send({ t: 'drawn', id: m.id })));
+}
+
+/* ---------- Drawing ---------- */
+function resize() {
+  const d = devicePixelRatio || 1;
+  cv.width = Math.round(innerWidth * d); cv.height = Math.round(innerHeight * d);
+  draw(); hello();
+}
+addEventListener('resize', resize);
+
+function poly(P, k) { ctx.beginPath(); P.forEach(([x, y], i) => i ? ctx.lineTo(x * k, y * k) : ctx.moveTo(x * k, y * k)); ctx.closePath(); }
+// Dim, wide-lined targets on black: the laser dot stays the brightest, reddest thing on the wall.
+function drawShape(s, i, H) {
+  const k = s.s * H, called = i === W.call, lw = Math.max(2, H * 0.004);
+  ctx.save(); ctx.translate(s.cx * H, s.cy * H); ctx.rotate(s.rot || 0);
+  const fill = called ? '#3B3008' : '#15191D', line = called ? '#B8901F' : '#46505A';
+  if (s.type === 'circle') {
+    ctx.fillStyle = fill; ctx.beginPath(); ctx.arc(0, 0, k, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = called ? '#5A4810' : '#262C33'; ctx.beginPath(); ctx.arc(0, 0, k / W.rings, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = line;
+    for (let r = W.rings; r >= 1; r--) { ctx.lineWidth = r === W.rings ? lw * (called ? 2 : 1.4) : lw; ctx.beginPath(); ctx.arc(0, 0, k * r / W.rings, 0, Math.PI * 2); ctx.stroke(); }
+  } else {
+    ctx.fillStyle = fill; poly(SIL.body, k); ctx.fill(); poly(SIL.head, k); ctx.fill();
+    ctx.strokeStyle = line; ctx.lineWidth = lw * (called ? 2 : 1.4); poly(SIL.body, k); ctx.stroke(); poly(SIL.head, k); ctx.stroke();
+    ctx.lineWidth = lw; ctx.strokeStyle = called ? '#8A6C17' : '#333B44';
+    [SIL.C, SIL.A, SIL.headA].forEach(P => { poly(P, k); ctx.stroke(); });
+  }
+  ctx.restore();
+  const top = s.cy * H - k * (s.type === 'sil' ? 0.98 : 1.03);
+  ctx.font = `700 ${Math.round(H * 0.05)}px 'Barlow Condensed','Arial Narrow',sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+  ctx.fillStyle = called ? '#D9AE2B' : '#77818B'; ctx.fillText(String(i + 1), s.cx * H, Math.max(H * 0.055, top));
+}
+function draw() {
+  const Wd = cv.width, H = cv.height, m = W.m;
+  ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, Wd, H);
+  if (W.cal === 'black') return;
+  if (W.cal === 'white') { ctx.fillStyle = '#fff'; ctx.fillRect(m * Wd, m * H, (1 - 2 * m) * Wd, (1 - 2 * m) * H); return; }
+  if (W.layout) W.layout.forEach((s, i) => drawShape(s, i, H));
+  else if (W.phone) {
+    ctx.font = `600 ${Math.round(H * 0.04)}px Barlow,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#5F6973';
+    ctx.fillText('Phone connected. Point it at this picture and tap Find the projection.', Wd / 2, H / 2);
+  }
+  W.hits.forEach((h, i) => {
+    const latest = i === W.hits.length - 1, r = H * (latest ? 0.012 : 0.008);
+    ctx.globalAlpha = latest ? 1 : 0.6; ctx.fillStyle = h.ok ? '#2E9E5B' : '#C8221B';
+    ctx.beginPath(); ctx.arc(h.x * Wd, h.y * H, r, 0, Math.PI * 2); ctx.fill();
+    if (latest) { ctx.lineWidth = H * 0.003; ctx.strokeStyle = '#D0D6DC'; ctx.stroke(); }
+    ctx.globalAlpha = 1;
+  });
+  // Status line and pairing code sit in the bottom margin, outside the area the phone watches.
+  ctx.font = `600 ${Math.round(H * m * 0.5)}px Barlow,sans-serif`; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#5F6973'; ctx.textAlign = 'center';
+  const line = [W.big && W.big !== '–' ? W.big : '', W.sub].filter(Boolean).join('  ·  ');
+  if (line) ctx.fillText(line, Wd / 2, H * (1 - m / 2));
+  ctx.textAlign = 'right'; ctx.fillStyle = '#3A424A';
+  ctx.fillText(W.phone ? code : `${code} · phone not connected`, Wd - H * 0.02, H * (1 - m / 2));
+}
+
+/* ---------- Full screen and cursor ---------- */
+// Full screen: the button, or OK / Enter on a TV remote or keyboard. Older TV browsers use the webkit name.
+function goFull() {
+  const d = document.documentElement, f = d.requestFullscreen || d.webkitRequestFullscreen || d.webkitRequestFullScreen;
+  if (f && !(document.fullscreenElement || document.webkitFullscreenElement)) { try { const p = f.call(d); if (p && p.catch) p.catch(() => {}); } catch (e) {} }
+  keepAwake();
+}
+$('fs').onclick = goFull;
+addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.keyCode === 13 || e.key === 'f') { e.preventDefault(); goFull(); }
+  if (e.key === 'q') $('pair').classList.toggle('hidden');
+});
+// Ask the screen not to dim or go to the screensaver while targets are up (where the browser allows it).
+let wake = null;
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wake) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch (e) {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+keepAwake();
+let idleT = 0;
+addEventListener('mousemove', () => { document.body.classList.remove('idle'); clearTimeout(idleT); idleT = setTimeout(() => document.body.classList.add('idle'), 2000); });
+
+resize(); connect(); setSt();
+</script>
+</body>
+</html>
