@@ -77,6 +77,8 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
 .seg.slots{grid-template-columns:repeat(5,1fr);background:var(--surface);margin:6px 0 6px}
 .seg.slots button{line-height:1.15;padding:6px 2px}
 .seg.slots small{display:block;font:500 12px Barlow,sans-serif;opacity:.8}
+.seg.games{grid-template-columns:repeat(4,1fr);background:var(--surface);margin:6px 0 0}
+.seg.games button{font-size:14px;line-height:1.15}
 .seg.layouts4{grid-template-columns:repeat(4,1fr);background:var(--surface);margin:6px 0 0}
 .code{font:700 22px 'Barlow Condensed','Arial Narrow',sans-serif;letter-spacing:.15em;text-transform:uppercase;width:7em;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .projAim{padding:16px 14px;border-top:1px solid var(--line)}
@@ -173,6 +175,7 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
       <button data-mode="free" aria-pressed="true">Free</button>
       <button data-mode="reaction" aria-pressed="false">Reaction</button>
       <button data-mode="callout" aria-pressed="false" class="hidden" id="calloutTab">Call-out</button>
+      <button data-mode="game" aria-pressed="false" class="hidden" id="gameTab">Games</button>
     </div>
     <div class="seg rounds hidden" id="roundsSeg" role="group" aria-label="Rounds">
       <button data-reps="5" aria-pressed="true">5 rounds</button>
@@ -185,6 +188,18 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
         <button data-layout="round3" aria-pressed="true">3 round</button>
         <button data-layout="sil3" aria-pressed="false">3 people</button>
         <button data-layout="mix6" aria-pressed="false">6 mixed</button>
+      </div>
+      <div id="gameBox" class="hidden">
+        <div class="seg games" id="gameSeg" role="group" aria-label="Game">
+          <button data-game="plates" aria-pressed="true">Plate rack</button>
+          <button data-game="tree" aria-pressed="false">Dueling tree</button>
+          <button data-game="star" aria-pressed="false">Texas star</button>
+          <button data-game="slider" aria-pressed="false">Slider</button>
+          <button data-game="swinger" aria-pressed="false">Swinger</button>
+          <button data-game="popups" aria-pressed="false">Pop-ups</button>
+          <button data-game="sns" aria-pressed="false">Shoot / no-shoot</button>
+        </div>
+        <div class="seg rounds hidden" id="gameOptSeg" role="group" aria-label="Game option"></div>
       </div>
     </div>
     <div class="readout" aria-live="polite"><div id="big">–</div><div id="sub"></div></div>
@@ -247,6 +262,7 @@ let map = null, bbox = null, crop = null, scaleK = 1;
 let win = { x: 0, y: 0, w: 1, h: 1 }, hwZoom = false;
 let cropCv = null, cropCtx = null, tpl = null, markBox = null;
 let bgL = new Float32Array(S * S), bgR = new Float32Array(S * S), bgReady = false, resetBg = false;
+let lastXY = [-1e3, -1e3], tapping = false, probe = null, meanL = 0;
 let calibrated = false, testMode = false, lastShotAt = -1e9, pending = null, settling = false;
 let frames = 0, fpsT = performance.now(), colorM = 0, dotQuiet = 0;
 let hits = [], bull = null, poseMap = p => p.slice();   // bull: bullseye center and radius in camera pixels at marking time
@@ -254,10 +270,11 @@ const flip = { base: null, count: 0, t0: 0, quietUntil: 0, state: 0 };
 const fireI = new Int32Array(6000), fireS = new Float32Array(6000);   // this frame's firing pixels and their strength
 let learnUntil = 0;   // non-screen targets: a short look at each pixel's normal jitter before watching
 let bgN = new Float32Array(S * S), armUntil = 0, armMsg = '', lockDone = false;   // bgN: per-pixel flicker level (screen mode)
-const cfg = { target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
+const cfg = { wb: { kg: 1, kb: 1 }, game: 'plates', gopt: 1, target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
 const mask = new Uint8Array(S * S);
 for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) mask[v * S + u] = Math.hypot(u + .5 - S / 2, v + .5 - S / 2) < S * 0.47 ? 1 : 0;
 let col = {};
+const MASK_N = mask.reduce((a, b) => a + b, 0);
 
 /* ---------- Diagnostics ---------- */
 const diagLines = [];
@@ -301,6 +318,17 @@ function tone(f, d, when = 0, vol = 0.25) {
   o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + 0.02);
 }
 const beep = () => tone(1900, 0.16);
+// Game over: a bell-like ding (two soft sine partials that ring out).
+function ding() {
+  if (!actx) return;
+  [[1318, 0.32, 1.4], [2637, 0.12, 0.9], [1976, 0.08, 1.1]].forEach(([f, v, d]) => {
+    const o = actx.createOscillator(), g = actx.createGain(), t = actx.currentTime;
+    o.type = 'sine'; o.frequency.value = f;
+    g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(v, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+    o.connect(g).connect(actx.destination); o.start(t); o.stop(t + d + 0.05);
+  });
+}
+const buzz = () => { tone(180, 0.35, 0, 0.22); tone(140, 0.35, 0.05, 0.18); };
 const blip = ok => ok ? (tone(1200, 0.06, 0, 0.18), tone(1600, 0.08, 0.08, 0.18)) : tone(300, 0.22, 0, 0.2);
 
 /* ---------- Target type ---------- */
@@ -320,6 +348,7 @@ document.querySelectorAll('.seg button[data-target]').forEach(b => b.onclick = (
 // being placed by hand, and the watched area comes from the projection's flashed rectangle.
 function selectTarget(t) {
   cfg.proj = t === 'proj';
+  loadSens(t);
   cfg.target = cfg.proj ? 'draw' : t;
   showScreenCtl();
   document.querySelectorAll('.seg button[data-target]').forEach(x => x.setAttribute('aria-pressed', x.dataset.target === t));
@@ -327,13 +356,29 @@ function selectTarget(t) {
   document.querySelectorAll('.bullOnly').forEach(x => x.classList.toggle('hidden', cfg.target !== 'bull' && cfg.target !== 'draw'));
 }
 
+/* ---------- Laser sensitivity, remembered separately for each target type ----------
+   A projected picture, a glowing light box and paper need different settings, so each keeps its own. */
+const SENS_KEY = 'dryfire-sens';
+let sensKey = 'box';
+function setSens(v) { cfg.thr = 250 - v; $('thr').value = v; $('thrOut').textContent = v; }
+function loadSens(t) {
+  sensKey = t; let v = 170;
+  try { const all = JSON.parse(localStorage.getItem(SENS_KEY) || '{}'); if (all[t] >= 30 && all[t] <= 220) v = all[t]; } catch (e) {}
+  setSens(v);
+}
+function saveSens() {
+  try { const all = JSON.parse(localStorage.getItem(SENS_KEY) || '{}'); all[sensKey] = +$('thr').value; localStorage.setItem(SENS_KEY, JSON.stringify(all)); } catch (e) {}
+}
+
+loadSens('box');
+
 /* ---------- Projector wall link ----------
    The phone stays in charge (detection, scoring, drills). It tells the wall page what to draw through a
    small relay on this app's Worker: target layouts, hit positions, the called target, calibration flashes
    and the drill text. Messages carry coordinates and text only. Wall positions are fractions of the wall
    page (x across, y down); target shapes are in units of the wall's height, so circles stay round. */
 const PM = 0.06;                     // inset of the flashed calibration rectangle, as a fraction of each side
-const wall = { ws: null, code: '', aspect: 16 / 9, open: false, peers: 0, id: 0, ack: 0, waits: new Map(), retry: 0 };
+const wall = { ws: null, code: '', aspect: 16 / 9, open: false, peers: 0, id: 0, ack: 0, waits: new Map(), retry: 0, latOk: false, latMs: 0 };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 $('wallUrl').textContent = `${location.host}/w`;
 function updWall(txt) {
@@ -369,9 +414,13 @@ function onWallMsg(m) {
   } else if (m.t === 'hello') {
     const changed = calibrated && cfg.proj && !testMode && Math.abs(m.aspect - wall.aspect) > 0.01;
     wall.aspect = m.aspect; wall.peers = Math.max(1, wall.peers); updWall();
+    wall.latOk = false; clock.off = null;                     // a new wall page starts without the delay check
     if (changed) { $('hint').textContent = 'The wall page changed size. Tap Re-find to line up again.'; logd(`wall page is now ${m.w}x${m.h}; needs Re-find`); }
     else if (calibrated && cfg.proj) wallSync();            // a reloaded wall page gets the targets back
     if (cfg.proj && !calibrated && video) hintCorner();
+  } else if (m.t === 'gres') { onGameRes(m);
+  } else if (m.t === 'lat') { onLat(m);
+  } else if (m.t === 'pong') { onPong(m);
   } else if (m.t === 'drawn') {
     const w = wall.waits.get(m.id); if (w) { wall.waits.delete(m.id); w(); }
     // The change is on the wall now. Give the projector and camera a moment, then watch again.
@@ -525,24 +574,37 @@ async function projCalibrate() {
   if (running()) finish();
   calibrated = false; armUntil = 0;
   if (lockDone) { lockDone = false; await unlockCamera(); }
+  wall.latOk = false;
   say('Finding the projection. Keep the phone still…');
   const t0 = performance.now();
   try {
     const fw = 640, fh = Math.round(video.videoHeight * fw / video.videoWidth);
     const grab = async () => {                    // average a few frames: steadier, and evens out projector flicker
-      const acc = new Float32Array(fw * fh);
+      const acc = new Float32Array(fw * fh), rgb = new Float32Array(fw * fh * 3);
       for (let k = 0; k < 4; k++) {
         if (k) await sleep(50);
-        let c = scaled(video, fw, fh); const g = grayOf(c); c.width = c.height = 0; c = null;
-        for (let i = 0; i < g.length; i++) acc[i] += g[i] / 4;
+        let c = scaled(video, fw, fh); const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, fw, fh).data; c.width = c.height = 0; c = null;
+        for (let i = 0; i < fw * fh; i++) {
+          const o = i * 4, r = d[o], g = d[o + 1], b = d[o + 2];
+          acc[i] += Math.max(r, g, b) / 4; rgb[i * 3] += r / 4; rgb[i * 3 + 1] += g / 4; rgb[i * 3 + 2] += b / 4;
+        }
       }
-      return acc;
+      acc.rgb = rgb; return acc;
     };
     await wallReq({ t: 'cal', mode: 'black', m: PM }); await sleep(700); const A = await grab();
     await wallReq({ t: 'cal', mode: 'white', m: PM }); await sleep(700); const B = await grab();
     await wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
     const q = findQuad(A, B, fw, fh);
-    A.fill(0); B.fill(0);                           // discard the wide look
+    // The camera's view of projected white: used to cancel the projector's tint, so a gray picture reads as
+    // "not red" and only the laser does.
+    if (!q.error) {
+      let sR = 0, sG = 0, sB = 0, n = 0; const th = q.hi * 0.6;
+      for (let i = 0; i < fw * fh; i++) if (B[i] - A[i] > th) { sR += B.rgb[i * 3] - A.rgb[i * 3]; sG += B.rgb[i * 3 + 1] - A.rgb[i * 3 + 1]; sB += B.rgb[i * 3 + 2] - A.rgb[i * 3 + 2]; n++; }
+      const cl = v => Math.max(0.5, Math.min(2, v));
+      cfg.wb = n > 50 && sG > 0 && sB > 0 ? { kg: cl(sR / sG), kb: cl(sR / sB) } : { kg: 1, kb: 1 };
+      logd(`projector white seen as R${(sR / n).toFixed(0)} G${(sG / n).toFixed(0)} B${(sB / n).toFixed(0)}; tint correction green ×${cfg.wb.kg.toFixed(2)}, blue ×${cfg.wb.kb.toFixed(2)}`);
+    }
+    A.fill(0); B.fill(0); A.rgb.fill(0); B.rgb.fill(0);   // discard the wide look
     if (q.error) throw new Error(q.error);
     const kx = video.videoWidth / fw, ky = video.videoHeight / fh;
     corners = q.pts.map(([x, y]) => [(x + 0.5) * kx, (y + 0.5) * ky]);
@@ -1600,6 +1662,7 @@ function frame(now) {
     }
   }
   detect(out, now);
+  if (probe) watchProbe(now);
   if (cfg.feed || cfg.debug) wctx.putImageData(workImg, 0, 0);
   render();
 }
@@ -1610,16 +1673,24 @@ function detect(px, now) {
   const quiet = now < flip.quietUntil;
   const init = !bgReady || resetBg || quiet || now < dotQuiet, thr = cfg.thr;
   const scr = cfg.screen, arming = scr && now < armUntil, learning = !scr && now < learnUntil;
+  // Projector: watch redness only, with the projector's tint cancelled (measured from the flashed white).
+  // Moving or changing gray targets then can't fire, and the projector's brightness flicker no longer
+  // raises the bar, which is what made projected shots need extra sensitivity before.
+  const pj = cfg.proj, kg = pj ? cfg.wb.kg * 0.5 : 0.5, kb = pj ? cfg.wb.kb * 0.5 : 0.5, pBar = Math.max(10, thr * 0.45);
   let cnt = 0, sx = 0, sy = 0, sr = 0, sg = 0, sl = 0, rc = 0, rx = 0, ry = 0, sxx = 0, syy = 0, peak = 0, near = 0, nearI = -1, fN = 0, pk = 0, pkI = -1;
   for (let i = 0; i < S * S; i++) {
     const o = i * 4, r = px[o], g = px[o + 1], b = px[o + 2];
-    const lum = r > g ? (r > b ? r : b) : (g > b ? g : b), red = r - (g + b) * 0.5;
+    const lum = r > g ? (r > b ? r : b) : (g > b ? g : b), red = r - g * kg - b * kb;
     if (mask[i]) { sr += r; sg += g; sl += lum; }
     if (init) { bgL[i] = lum; bgR[i] = red; continue; }
     const dL = lum - bgL[i], dR = red - bgR[i];
     bgL[i] += dL * 0.05; bgR[i] += dR * 0.05;
     let fire, str = 0;
-    if (scr) {
+    if (pj) {
+      fire = !arming && dR > pBar + 2 * bgN[i];
+      if (fire) { str = dR; if (dR > peak) peak = dR; }
+      else { if (!arming && dR > near) { near = dR; nearI = i; } const n = dR < 0 ? -dR : dR; bgN[i] += (n - bgN[i]) * (arming ? 0.1 : 0.02); }
+    } else if (scr) {
       // Screen: a laser makes a spot redder (and usually brighter). No absolute brightness cutoff, since the
       // screen may be dark. Each pixel's own flicker level (learned while arming) raises its bar, which
       // quiets ring edges, moiré and backlight flicker.
@@ -1646,7 +1717,7 @@ function detect(px, now) {
     }
   }
   if (init) { bgReady = true; resetBg = false; }
-  colorM = (sr - sg) / (sl + 1);
+  colorM = (sr - sg) / (sl + 1); meanL = sl / MASK_N;
 
   let flipping = false;
   if (cfg.target === 'box') {
@@ -1662,9 +1733,9 @@ function detect(px, now) {
   }
 
   // Screen: report red spots that came close but stayed under the bar, to help tune missed shots.
-  if (scr && cnt === 0 && near > thr * 0.6 && now - (detect._nr || 0) > 700) {
+  if (scr && cnt === 0 && near > (pj ? pBar : thr) * 0.6 && now - (detect._nr || 0) > 700) {
     detect._nr = now;
-    logd(`faint red spot at ${nearI % S},${(nearI / S) | 0}, strength ${near.toFixed(0)}, needed ${(thr + 3 * bgN[nearI]).toFixed(0)} (flicker ${bgN[nearI].toFixed(0)}): not counted`);
+    logd(`faint red spot at ${nearI % S},${(nearI / S) | 0}, strength ${near.toFixed(0)}, needed ${(pj ? pBar + 2 * bgN[nearI] : thr + 3 * bgN[nearI]).toFixed(0)} (flicker ${bgN[nearI].toFixed(0)}): not counted`);
   }
   // Screen: a real dot is one compact spot. Changes scattered across the target are flicker or moiré.
   let spread = 0;
@@ -1681,8 +1752,12 @@ function detect(px, now) {
   if (!init && !flipping && big && (cnt > S * S * 0.25 || rc < cnt * 0.6)) {
     resetBg = true; logd(`big change (${cnt} px, ${Math.round(100 * rc / cnt)}% red), background reset`);
   }
-  else if (!init && !flipping && cnt >= 2 && !pending && now - lastShotAt > 600 && (big || clusterAt(fN, pkI))) {
+  else if (!init && !flipping && cnt >= 2 && !pending && now - lastShotAt > (gameOn() ? 150 : 600) && (big || clusterAt(fN, pkI))
+           && (now - lastShotAt > 600 || Math.hypot((big ? rx / rc : clus.x) - lastXY[0], (big ? ry / rc : clus.y) - lastXY[1]) > S * 0.12)) {
+    // In games a second dot far from the last one counts after 150 ms (two shooters on a dueling tree);
+    // the same dot still glowing never counts twice.
     const x = big ? rx / rc : clus.x, y = big ? ry / rc : clus.y;
+    lastXY = [x, y];
     if (big) dotQuiet = now + 400;            // let the background catch up after the flash fades
     logd(`${big ? 'large red flash' : 'laser dot'} at ${x.toFixed(0)},${y.toFixed(0)} (${cnt} px${big ? `, ${Math.round(100 * rc / cnt)}% red` : ''}${scr ? `, strength ${peak.toFixed(0)}, spread ${spread.toFixed(1)}, ring ${cfg.target === 'bull' ? ringScore(x, y) : '-'}` : ''})`);
     if (cfg.target === 'box') pending = { x, y, t: now };      // wait briefly to see if the box registers it
@@ -1725,7 +1800,7 @@ view.addEventListener('pointerdown', e => {
   const x = (e.clientX - r.left) / r.width * S, y = (e.clientY - r.top) / r.height * S;
   const inHole = Math.hypot(x - S / 2, y - S / 2) < S * 0.05;
   if (cfg.target === 'box') { if (inHole) flip.state = flip.state === 1 ? -1 : 1; onHit(x, y, performance.now(), inHole); }
-  else onHit(x, y, performance.now(), null);
+  else { tapping = true; try { onHit(x, y, performance.now(), null); } finally { tapping = false; } }
 });
 
 // boxHit: null = paper target (any dot counts), true = light box registered it, false = laser seen but box didn't register.
@@ -1739,6 +1814,10 @@ function onHit(x, y, t, boxHit, posUnknown) {
   const d = Math.hypot(x - S / 2, y - S / 2);
   if (boxHit === true && (posUnknown || d > S * 0.05)) { x = S / 2; y = S / 2; }
   if (cfg.target === 'bull') { score = ringScore(x, y); hit = score > 0; }
+  if (gameMode() && drawRect) {                     // games: the wall decides what was hit
+    gameShot(x, y, (drawRect.x + x / S * drawRect.w) / wall.aspect, drawRect.y + y / S * drawRect.h, t);
+    render(); return;
+  }
   let tgt = -1, zone = null, X = 0, Y = 0;
   if (cfg.target === 'draw' && drawRect) {
     // The watched rectangle maps straight onto the marking-time camera picture (or, for a projector, onto
@@ -1761,6 +1840,20 @@ function render() {
   c.clearRect(0, 0, W, VH);
   const feed = (cfg.feed || cfg.debug) && !testMode;
   const box = cfg.target === 'box';
+  if (gameMode() && drawRect) {
+    // Games: the targets live on the wall; here, just the watched area and where shots landed.
+    c.fillStyle = '#14181C'; c.fillRect(0, 0, W, VH);
+    if (feed) c.drawImage(workCv, 0, 0, W, VH);
+    c.fillStyle = '#6B7580'; c.font = '600 20px Barlow, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+    if (!feed) c.fillText(`${GAME_DEF[cfg.game].name}: targets are on the wall`, W / 2, VH - 22);
+    hits.forEach((h, i) => {
+      const latest = i === hits.length - 1;
+      c.globalAlpha = latest ? 1 : 0.55; c.fillStyle = h.hit == null ? '#9AA3AD' : h.bad ? '#E0A000' : h.hit ? col.ok : col.laser;
+      c.beginPath(); c.arc(h.x * k, h.y * ky, latest ? 11 : 6, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1;
+      if (latest) { c.lineWidth = 3; c.strokeStyle = '#fff'; c.stroke(); }
+    });
+    return;
+  }
   if (cfg.target === 'draw' && drawRect) {
     // Drawn targets, in the watched rectangle (the view has the rectangle's shape, so nothing is stretched).
     if (feed) c.drawImage(workCv, 0, 0, W, VH); else { c.fillStyle = col.bg; c.fillRect(0, 0, W, VH); }
@@ -1831,6 +1924,7 @@ const DESC = {
 const G = { mode: 'free', phase: 'idle', reps: [], timers: [], beepAt: 0, shots: 0, hitN: 0, points: 0, call: -1, lastCall: -1, prevCall: -1 };
 const timedMode = m => m === 'reaction' || m === 'callout';
 function descFor(m) {
+  if (m === 'game') return gameDesc();
   if (m === 'reaction') return `${DESC.reaction} ${cfg.reps} rounds.`;
   if (m === 'callout') return `${DESC.callout} ${cfg.reps} rounds, ${shapesMark.length} targets.`;
   return cfg.target === 'bull' ? DESC.freeBull : cfg.target === 'draw' ? DESC.freeDraw : DESC[m];
@@ -1839,7 +1933,9 @@ function descFor(m) {
 function updateCalloutTab() {
   const ok = cfg.target === 'draw' && shapesMark.length >= 2;
   $('calloutTab').classList.toggle('hidden', !ok);
+  $('gameTab').classList.toggle('hidden', !cfg.proj);
   if (!ok && G.mode === 'callout' && !running()) selectMode('free');
+  if (!cfg.proj && G.mode === 'game' && !running()) selectMode('free');
 }
 const NUM_WORDS = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight'];
 // Says the target number. onStart fires when the call starts (that's when the clock starts).
@@ -1876,23 +1972,173 @@ document.querySelectorAll('#roundsSeg button').forEach(b => b.onclick = () => {
   if (running()) return;
   cfg.reps = +b.dataset.reps;
   document.querySelectorAll('#roundsSeg button').forEach(x => x.setAttribute('aria-pressed', x === b));
-  setSub(descFor(G.mode));
+  setSub(descFor(G.mode)); gamePreview();
 });
 function selectMode(m) {
   G.mode = m; G.phase = 'idle'; G.call = -1; hits = [];
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === m));
-  $('roundsSeg').classList.toggle('hidden', !timedMode(m));
+  showRounds();
+  $('layoutSeg').classList.toggle('hidden', m === 'game');
+  $('gameBox').classList.toggle('hidden', m !== 'game');
+  $('goBtn').textContent = m === 'game' ? 'Start game' : 'Start drill';
   setBig('–'); setSub(descFor(m)); $('log').replaceChildren(); render();
   wallShow({ t: 'clear' });
+  if (m === 'game') { renderGameSeg(); gamePreview(); }
+}
+function showRounds() {
+  const def = GAME_DEF[cfg.game], game = G.mode === 'game';
+  $('roundsSeg').classList.toggle('hidden', !(timedMode(G.mode) || (game && def.rounds)));
+  document.querySelectorAll('#roundsSeg button').forEach(b => b.textContent = `${b.dataset.reps} ${game && def.rounds || 'rounds'}`);
 }
 function lockTabs(on) {
   document.querySelectorAll('.tabs button').forEach(b => b.disabled = on && b.dataset.mode !== G.mode);
-  document.querySelectorAll('#roundsSeg button').forEach(b => b.disabled = on);
+  document.querySelectorAll('#roundsSeg button, #gameSeg button, #gameOptSeg button').forEach(b => b.disabled = on);
 }
 
 $('goBtn').onclick = () => running() ? finish() : startDrill();
 
+/* ---------- Projector games ----------
+   The wall runs the targets (motion, physics, pop-ups) and decides what each shot hit, checking it against
+   where the targets were when the shot landed. The phone detects shots, sends their positions, and keeps
+   the count, the log and history. No timers: you rack the slide between shots, so games count shots and
+   hits and end when the targets are done. */
+const GAME_DEF = {
+  plates: { name: 'Plate rack', desc: 'Six plates on a rack. Knock them all down.' },
+  tree: { name: 'Dueling tree', opts: ['Solo', '2 shooters'], desc: 'Six paddles on a post. A hit swings the paddle over to the other side.',
+    optDesc: ['Get all six onto one side.', 'Each shooter shoots the paddles on their own side to send them across. Whoever gets all six onto the other side wins.'] },
+  star: { name: 'Texas star', desc: 'Five plates on a star. It sits still until a plate comes off, then the imbalance makes it swing and spin.' },
+  slider: { name: 'Slider', opts: ['Slow', 'Medium', 'Fast'], rounds: 'shots', desc: 'A plate slides back and forth.' },
+  swinger: { name: 'Swinger', opts: ['Slow', 'Medium', 'Fast'], rounds: 'shots', desc: 'A plate swings like a pendulum.' },
+  popups: { name: 'Pop-ups', opts: ['Short', 'Normal', 'Long'], rounds: 'targets', desc: 'Targets pop up one at a time and drop if you don\'t hit them in time.', optLbl: 'How long each stays up' },
+  sns: { name: 'Shoot / no-shoot', opts: ['Short', 'Normal', 'Long'], rounds: 'rounds', desc: 'Targets pop up in groups. Solid gray with a gun: shoot. Hollow with open hands: don\'t. A round stays up until the threats are down or time runs out.', optLbl: 'Time per threat' }
+};
+cfg.gopts = { tree: 0, slider: 1, swinger: 1, popups: 1, sns: 1 };
+const gopt = () => GAME_DEF[cfg.game].opts ? cfg.gopts[cfg.game] : 0;
+const gameMode = () => cfg.proj && G.mode === 'game';
+const gameOn = () => gameMode() && G.phase === 'game';
+function gameDesc() {
+  const d = GAME_DEF[cfg.game], o = gopt();
+  return `${d.desc}${d.optDesc ? ' ' + d.optDesc[o] : ''}${d.rounds ? ` ${cfg.reps} ${d.rounds}.` : ''}`;
+}
+function renderGameSeg() {
+  document.querySelectorAll('#gameSeg button').forEach(b => b.setAttribute('aria-pressed', b.dataset.game === cfg.game));
+  const def = GAME_DEF[cfg.game], seg = $('gameOptSeg');
+  seg.classList.toggle('hidden', !def.opts);
+  if (!def.opts) return;
+  seg.style.gridTemplateColumns = `repeat(${def.opts.length},1fr)`;
+  seg.setAttribute('aria-label', def.optLbl || 'Option');
+  seg.replaceChildren(...def.opts.map((o, i) => {
+    const b = document.createElement('button'); b.textContent = o; b.setAttribute('aria-pressed', i === gopt());
+    b.onclick = () => { if (running()) return; cfg.gopts[cfg.game] = i; renderGameSeg(); setSub(descFor('game')); gamePreview(); };
+    return b;
+  }));
+}
+document.querySelectorAll('#gameSeg button').forEach(b => b.onclick = () => {
+  if (running()) return;
+  cfg.game = b.dataset.game; hits = [];
+  renderGameSeg(); showRounds(); setBig('–'); setSub(descFor('game')); $('log').replaceChildren(); gamePreview(); render();
+});
+function gamePreview() { if (gameMode()) wallShow({ t: 'gpreview', g: cfg.game, opt: gopt(), n: cfg.reps }); }
+
+async function startGame() {
+  if (!wall.open || !wall.peers) { setSub('Not connected to the wall page. Open it on the projector and connect first.'); return; }
+  ensureAudio(); clearTimers();
+  hits = []; $('log').replaceChildren();
+  Object.assign(G, { shots: 0, hitN: 0, shotN: 0 });
+  G.phase = 'starting'; $('goBtn').textContent = 'Stop'; lockTabs(true); render();
+  if (video && !testMode) await syncClock();
+  if (video && !testMode && !wall.latOk) {
+    setBig('…'); setSub('Measuring the delay between the projector and the camera. The wall flashes 4 times. Keep still…');
+    await measureLatency();
+    if (G.phase !== 'starting') return;                     // stopped meanwhile
+  }
+  G.phase = 'game';
+  wallShow({ t: 'game', g: cfg.game, opt: gopt(), n: cfg.reps });
+  setBig('0'); setSub(`${GAME_DEF[cfg.game].name}: fire when ready.`);
+  const d = GAME_DEF[cfg.game];
+  logd(`game started: ${d.name}${d.opts ? ', ' + d.opts[gopt()] : ''}${d.rounds ? `, ${cfg.reps} ${d.rounds}` : ''}`);
+}
+function gameShot(x, y, fx, fy, t) {
+  if (G.phase === 'starting') return;                       // the delay check is running
+  const sid = G.sid = (G.sid || 0) + 1, h = { x, y, hit: null, t, sid };
+  hits.push(h); if (hits.length > 40) hits.shift();
+  const ok = wallSend({ t: 'shot', sid, x: fx, y: fy, age: Math.max(0, Math.round(performance.now() - t)), at: clock.off != null ? t + clock.off : null, tap: tapping || testMode, sight: G.phase !== 'game' });
+  if (!ok) { h.hit = false; setSub('Not connected to the wall page, so the shot could not be scored.'); }
+  logd(`shot sent to the wall at ${(fx * 100).toFixed(1)}% across, ${(fy * 100).toFixed(1)}% down`);
+}
+const cap = t => t ? t[0].toUpperCase() + t.slice(1) : '';
+function onGameRes(m) {
+  if (!gameMode()) return;
+  if (m.sid != null) { const h = hits.find(q => q.sid === m.sid); if (h) { h.hit = !!m.hit; h.bad = !!m.bad; } }
+  if (m.sight) { if (G.phase !== 'game') setSub(`Sighting shot: ${m.label}.`); render(); return; }
+  if (G.phase !== 'game') { render(); return; }
+  if (m.sid != null) {
+    G.shotN++; if (m.hit) G.hitN++;
+    if (m.bad) buzz(); else blip(m.hit);
+    logLine(`Shot ${G.shotN}`, cap(m.label));
+    logd(`wall: shot ${G.shotN} ${m.label}${m.fit != null ? ` (timing fit ${m.fit > 0 ? '+' : ''}${m.fit} ms)` : ''}`);
+  } else if (m.log) {
+    logLine('Target', cap(m.label)); if (!m.ok) tone(300, 0.18, 0, 0.15);
+    logd(`wall: ${m.label}`);
+  }
+  if (m.big != null) setBig(m.big);
+  if (m.sub != null) setSub(m.sub);
+  if (m.done) {
+    G.phase = 'done'; ding();
+    setBig('Done'); setSub(m.summary); logLine('Done', m.summary);
+    $('goBtn').textContent = 'Start game'; lockTabs(false);
+    const d = GAME_DEF[cfg.game];
+    saveSession({ mode: 'game', at: Date.now(), name: d.name + (cfg.game === 'tree' ? ` (${d.opts[gopt()].toLowerCase()})` : ''), summary: m.summary });
+  }
+  render();
+}
+
+/* Clock sync: a few quick pings to the wall. The fastest round trip gives the offset between the two
+   clocks, so the phone can stamp each shot with when its camera saw it, in the wall's time. */
+const clock = { off: null, best: Infinity };
+function syncClock() {
+  clock.best = Infinity;
+  return new Promise(res => {
+    let n = 0;
+    const go = () => {
+      if (n++ >= 10) { logd(clock.off != null ? `clock sync with the wall: best round trip ${clock.best.toFixed(0)} ms` : 'clock sync: no answer from the wall'); res(); return; }
+      wallSend({ t: 'ping', a: performance.now() }); setTimeout(go, 100);
+    };
+    go();
+  });
+}
+function onPong(m) {
+  const c = performance.now(), rtt = c - m.a;
+  if (rtt < clock.best) { clock.best = rtt; clock.off = m.b - (m.a + c) / 2; }
+}
+
+/* Delay check: the wall flashes a gray block 4 times; each time the phone sees the picture brighten, it
+   tells the wall, which times the whole loop (projector, camera, phone, relay). */
+function measureLatency() {
+  return new Promise(res => {
+    probe = { base: null, armed: true, res };
+    if (!wallSend({ t: 'latstart' })) { probe = null; res(); return; }
+    setTimeout(() => { if (probe && probe.res === res) { probe = null; logd('delay check: no answer from the wall; using its default'); res(); } }, 7000);
+  });
+}
+function watchProbe(now) {
+  dotQuiet = Math.max(dotQuiet, now + 500);                 // the flashes are not shots
+  const L = meanL;
+  if (probe.base == null) { probe.base = L; return; }
+  if (probe.armed) {
+    if (L > probe.base + 10) { wallSend({ t: 'seen', at: clock.off != null ? now + clock.off : null }); probe.armed = false; }
+    else probe.base += (L - probe.base) * 0.1;
+  } else if (L < probe.base + 4) probe.armed = true;
+}
+function onLat(m) {
+  wall.latOk = !!m.ok; wall.latMs = m.ms;
+  logd(m.ok ? `delay check: ${m.ms} ms from the projector to the phone and back (${m.all.join(', ')} ms)` : `delay check: only ${m.n} of 4 flashes seen; using ${m.ms} ms`);
+  if (m.cam != null) logd(`delay check: projector + camera alone ${m.cam} ms (${m.cams.join(', ')} ms); shots are timed on the phone, so relay delays don't count`);
+  if (probe) { const r = probe.res; probe = null; r(); }
+}
+
 function startDrill() {
+  if (G.mode === 'game') { startGame(); return; }
   ensureAudio(); clearTimers();
   hits = []; $('log').replaceChildren(); wallShow({ t: 'clear' });
   Object.assign(G, { reps: [], shots: 0, hitN: 0, points: 0 });
@@ -1967,15 +2213,21 @@ function recordRep(r) {
   const early = G.mode === 'callout' ? 'Fired before the call' : 'Fired before the beep';
   logLine(`Round ${G.reps.length}${r.call != null && r.call >= 0 ? ` (target ${r.call + 1})` : ''}`, r.early ? early : r.miss ? 'No shot within 5s' : `${r.time.toFixed(2)}s, ${what}`);
   render();
-  if (G.reps.length >= cfg.reps) return finish();
+  if (G.reps.length >= cfg.reps) return finish(true);
   const end = performance.now() + cfg.resetMs;
   const upd = () => setSub(`Reset your trigger. Next round in ${Math.max(1, Math.ceil((end - performance.now()) / 1000))}s.`);
   upd(); G.timers.push(setInterval(upd, 250));
   later(nextRep, cfg.resetMs);
 }
 
-function finish() {
+function finish(natural) {
   clearTimers();
+  if (G.mode === 'game') {
+    if (probe) { const r = probe.res; probe = null; r(); }
+    const was = G.phase; G.phase = 'done';
+    if (was === 'game' || was === 'starting') { wallSend({ t: 'gstop' }); setBig('–'); setSub('Stopped. Tap Start game to play again.'); }
+    $('goBtn').textContent = 'Start game'; lockTabs(false); render(); return;
+  }
   const s = { mode: G.mode, at: Date.now() }, scored = cfg.target === 'bull' || cfg.target === 'draw';
   G.call = -1;
   if (G.mode === 'callout') s.wrong = G.reps.filter(r => r.wrong).length;
@@ -2002,13 +2254,17 @@ function finish() {
     if (!G.reps.length) s.skip = true;
   }
   G.phase = 'done'; $('goBtn').textContent = 'Start drill'; lockTabs(false);
+  if (natural) {                                // ran to the end: say so, on the phone and the wall
+    ding(); setSub(`Done. ${$('sub').textContent}`); logLine('Done', $('big').textContent);
+    wallShow({ t: 'done', sub: $('sub').textContent.replace(/^Done\. /, '') });
+  }
   if (G.mode === 'callout') wallShow({ t: 'call', n: -1 });
   if (!s.skip) saveSession(s);
   render();
 }
 
 /* ---------- Settings ---------- */
-$('thr').oninput = e => { cfg.thr = 250 - e.target.value; $('thrOut').textContent = e.target.value; };   // right = more sensitive
+$('thr').oninput = e => { setSens(+e.target.value); saveSens(); };   // right = more sensitive
 $('flip').oninput = e => { cfg.flipThr = +e.target.value; $('flipOut').textContent = cfg.flipThr.toFixed(2); };
 $('reset').oninput = e => { cfg.resetMs = e.target.value * 1000; $('resetOut').textContent = e.target.value + 's'; };
 $('feed').onchange = e => { cfg.feed = e.target.checked; render(); };
@@ -2019,6 +2275,7 @@ $('tap').onchange = e => { cfg.tap = e.target.checked; };
 let history = [], canSave = true;
 const MODE_NAME = { free: 'Free', reaction: 'Reaction', callout: 'Call-out' };
 function summary(s) {
+  if (s.mode === 'game') return s.summary;
   if (s.mode === 'free' && s.points != null) return `${s.points} points from ${s.shots} shots`;
   if (s.mode === 'free') return `${s.hits ?? 0} of ${s.shots} hits`;
   const sc = s.avgScore != null ? `, average score ${s.avgScore.toFixed(1)}` : '';
@@ -2032,7 +2289,7 @@ function renderHistory() {
   $('histNote').textContent = canSave && window.storage ? '' : 'History is kept for this visit only.';
   history.forEach(s => {
     const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
-    a.textContent = `${MODE_NAME[s.mode]}, ${new Date(s.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+    a.textContent = `${s.mode === 'game' ? s.name : MODE_NAME[s.mode]}, ${new Date(s.at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
     b.textContent = summary(s); li.append(a, b); ul.append(li);
   });
 }
