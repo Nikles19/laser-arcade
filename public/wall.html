@@ -223,7 +223,8 @@ function onMsg(m) {
     case 'hi': W.paired = true; hello(); setSt(); break;
     case 'layout': W.layout = m.shapes || []; W.rings = m.rings || 4; W.hits = []; W.call = -1; W.paired = true; W.game = null; W.over = null; setSt(); break;
     case 'hit': W.hits.push({ x: m.x, y: m.y, ok: !!m.ok }); if (W.hits.length > 40) W.hits.shift(); break;
-    case 'clear': W.hits = []; W.call = -1; W.game = null; W.over = null; W.marks = []; break;
+    case 'clear': W.hits = []; W.call = -1; W.game = null; W.over = null; W.marks = []; W.sight = null; break;
+    case 'sight': W.sight = m.off ? null : m; W.paired = true; setSt(); break;
     case 'gpreview': W.paired = true; setSt(); startGame(m, false); break;
     case 'game': W.paired = true; setSt(); startGame(m, true); break;
     case 'gstop': if (W.game) W.game.running = false; break;
@@ -233,7 +234,7 @@ function onMsg(m) {
     case 'ping': send({ t: 'pong', a: m.a, b: performance.now() }); return;
     case 'done': W.over = { big: 'DONE', sub: m.sub || '', until: performance.now() + 15000 }; break;
     case 'call': W.call = m.n; break;
-    case 'cal': W.cal = m.mode === 'off' ? null : m.mode; if (m.m) W.m = m.m; W.paired = true; setSt(); break;
+    case 'cal': W.cal = m.mode === 'off' ? null : m.mode; W.calV = m.v != null ? m.v : 255; if (m.m) W.m = m.m; W.paired = true; setSt(); break;
     case 'status': W.big = m.big || ''; W.sub = m.sub || ''; break;
     default: return;
   }
@@ -278,7 +279,9 @@ function draw() {
   ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.fillStyle = '#000'; ctx.fillRect(0, 0, Wd, H);
   if (W.cal === 'black') return;
   if (W.cal === 'white') { ctx.fillStyle = '#fff'; ctx.fillRect(m * Wd, m * H, (1 - 2 * m) * Wd, (1 - 2 * m) * H); return; }
-  if (W.game) drawGame();
+  if (W.cal === 'gray') { const v = Math.round(W.calV); ctx.fillStyle = `rgb(${v},${v},${v})`; ctx.fillRect(m * Wd, m * H, (1 - 2 * m) * Wd, (1 - 2 * m) * H); return; }   // gray-level check
+  if (W.sight) drawSight();
+  else if (W.game) drawGame();
   else if (W.layout) W.layout.forEach((s, i) => drawShape(s, i, H));
   else if (W.phone) {
     ctx.font = `600 ${Math.round(H * 0.04)}px Barlow,sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#5F6973';
@@ -362,6 +365,16 @@ function slots(asp) {
 const pickSlots = (n, k, avoid = []) => { const a = [...Array(n).keys()].filter(i => !avoid.includes(i)); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a.slice(0, k); };
 const plural = (n, w) => `${n} ${w}${n === 1 ? '' : 's'}`;
 
+// Tells the phone that part of the watched area is about to change by itself (a plate falls, a target pops up
+// or drops, a paddle swings), so it relearns that patch instead of reading the change as a shot.
+// Boxes are in wall units; the phone gets fractions of the page plus when the camera will see the change.
+function chg(boxes, dur) {
+  const { u, cx, cy } = geom(), Wd = cv.width, H = cv.height, pad = 0.03;
+  const b = boxes.map(([x0, y0, x1, y1]) => [(cx + (x0 - pad) * u) / Wd, (cy + (y0 - pad) * u) / H, (cx + (x1 + pad) * u) / Wd, (cy + (y1 + pad) * u) / H].map(v => +v.toFixed(4)));
+  send({ t: 'chg', b, vis: performance.now() + (W.camLat != null ? W.camLat : 120), dur });
+}
+const silBox = (p, s) => [p.x - 0.75 * s, p.y - 1.05 * s, p.x + 0.75 * s, p.y + s + 0.03];
+
 const GAMES = {
   plates: {
     name: 'Plate rack',
@@ -370,7 +383,7 @@ const GAMES = {
       return { sp, r, plates: Array.from({ length: 6 }, (_, i) => ({ x: (i - 2.5) * sp, y: -0.05, up: true, t: 0 })) };
     },
     shapes: st => st.plates.map((p, i) => p.up && { id: i, k: 'c', x: p.x, y: p.y, r: st.r }).filter(Boolean),
-    hit(st, id, now) { const p = st.plates[id]; if (!p.up) return null; p.up = false; p.t = now; return { label: `plate ${id + 1} down` }; },
+    hit(st, id, now) { const p = st.plates[id]; if (!p.up) return null; p.up = false; p.t = now; chg([[p.x - st.r, p.y - st.r, p.x + st.r, p.y + st.r + 0.07]], 320); return { label: `plate ${id + 1} down` }; },
     status(st, g) { const d = st.plates.filter(p => !p.up).length; return { big: `${d}/6`, sub: `${d} of 6 plates down, ${plural(g.shots, 'shot')}` }; },
     done(st, g) { return st.plates.every(p => !p.up) && `All 6 plates down in ${plural(g.shots, 'shot')}.`; },
     draw(st, now, P) {
@@ -391,12 +404,14 @@ const GAMES = {
     init() { return { L: 0.2, r: 0.056, pads: Array.from({ length: 6 }, (_, k) => { const side = k % 2 ? 1 : -1; return { y: -0.35 + k * 0.135, side, a0: side > 0 ? 0 : Math.PI, a1: side > 0 ? 0 : Math.PI, t: -1e9 }; }) }; },
     ang: (p, now) => { const e = ease((now - p.t) / 320); return p.a0 + (p.a1 - p.a0) * (e < 0.5 ? 2 * e * e : 1 - 2 * (1 - e) * (1 - e)); },
     moving: (p, now) => now - p.t < 320,
-    shapes(st, now) { return st.pads.map((p, i) => !this.moving(p, now) && { id: i, k: 'c', x: st.L * Math.cos(p.a1), y: p.y + st.L * Math.sin(p.a1), r: st.r }).filter(Boolean); },
+    shapes(st, now) { return st.pads.map((p, i) => !this.moving(p, now) && { id: i, k: 'c', x: st.L * Math.cos(p.a1), y: p.y, r: st.r }).filter(Boolean); },
     hit(st, id, now) {
       const p = st.pads[id]; if (this.moving(p, now)) return null;
       const from = p.side > 0 ? 'right' : 'left';
-      p.a0 = p.side > 0 ? 0 : Math.PI; p.a1 = p.a0 + (p.side > 0 ? -Math.PI : Math.PI);   // always swings over the top
+      // Swings sideways around the post (seen from the front: slides across behind the post, turning edge-on midway).
+      p.a0 = p.side > 0 ? 0 : Math.PI; p.a1 = p.side > 0 ? Math.PI : 0;
       p.side = -p.side; p.t = now;
+      chg([[-st.L - st.r, p.y - st.r, st.L + st.r, p.y + st.r]], 380);
       return { label: `paddle ${id + 1} swung ${from === 'right' ? 'left' : 'right'}` };
     },
     count: st => ({ l: st.pads.filter(p => p.side < 0).length, r: st.pads.filter(p => p.side > 0).length }),
@@ -408,11 +423,13 @@ const GAMES = {
       return `All 6 paddles on the ${r ? 'right' : 'left'} in ${plural(g.shots, 'shot')}.`;
     },
     draw(st, now, P) {
-      P.rect(-0.016, -0.45, 0.032, 0.92, GRAY.steel); P.rect(-0.16, 0.44, 0.32, 0.035, GRAY.steel);
-      st.pads.forEach(p => {
-        const a = this.ang(p, now), x = st.L * Math.cos(a), y = p.y + st.L * Math.sin(a);
-        P.line(0, p.y, x, y, GRAY.steel, 0.018); P.circle(x, y, st.r, GRAY.plate, GRAY.edge); P.circle(0, p.y, 0.014, GRAY.edge);
+      st.pads.forEach(p => {                              // paddles first, so the post hides them as they pass behind it
+        const a = this.ang(p, now), c = Math.cos(a), x = st.L * c;
+        P.line(0, p.y, x, p.y, GRAY.steel, 0.018);
+        P.ellipse(x, p.y, Math.max(st.r * 0.12, st.r * Math.abs(c)), st.r, GRAY.plate, GRAY.edge);
       });
+      P.rect(-0.016, -0.45, 0.032, 0.92, GRAY.steel); P.rect(-0.16, 0.44, 0.32, 0.035, GRAY.steel);
+      st.pads.forEach(p => P.circle(0, p.y, 0.014, GRAY.edge));
     }
   },
 
@@ -435,6 +452,7 @@ const GAMES = {
       if (!st.alive[id]) return null;
       st.alive[id] = 0;
       const a = this.phi(st, id), x = st.hub[0] + st.L * Math.cos(a), y = st.hub[1] + st.L * Math.sin(a);
+      chg([[x - st.r, y - st.r, x + st.r, y + st.r]], 250);
       st.fly.push({ x, y, vx: -st.w * st.L * Math.sin(a) + 0.25 * Math.cos(a), vy: st.w * st.L * Math.cos(a) + 0.25 * Math.sin(a) - 0.3 });
       return { label: `plate down, ${5 - st.alive.reduce((p, q) => p + q, 0)} of 5` };
     },
@@ -497,16 +515,17 @@ const GAMES = {
       st.up = st.up.filter(t => !(t.down && now - t.down > 260));
       const cur = st.up.find(t => !t.down);
       if (cur) {
-        if (now - cur.t0 > st.exp) { cur.down = now; st.lost++; st.next = now + rnd(1000, 2200); g.event(`target ${cur.n}: not shot`, false); }
+        if (now - cur.t0 > st.exp) { cur.down = now; st.lost++; chg([silBox(st.slots[cur.slot], st.s)], 320); st.next = now + rnd(1000, 2200); g.event(`target ${cur.n}: not shot`, false); }
         return;
       }
       if (!st.up.length && st.shown < g.n && now >= st.next) {
         const slot = pickSlots(st.slots.length, 1, [st.last])[0]; st.last = slot;
         st.up.push({ slot, t0: now, n: ++st.shown, down: 0 });
+        chg([silBox(st.slots[slot], st.s)], 180);
       }
     },
     shapes(st, now) { return st.up.filter(t => !t.down && now - t.t0 > 90).map(t => ({ id: t.n, k: 's', x: st.slots[t.slot].x, y: st.slots[t.slot].y, s: st.s })); },
-    hit(st, id, now) { const t = st.up.find(t => t.n === id && !t.down); if (!t) return null; t.down = now; st.hitN++; st.next = now + rnd(1000, 2200); return { label: `target ${id} hit` }; },
+    hit(st, id, now) { const t = st.up.find(t => t.n === id && !t.down); if (!t) return null; t.down = now; st.hitN++; chg([silBox(st.slots[t.slot], st.s)], 320); st.next = now + rnd(1000, 2200); return { label: `target ${id} hit` }; },
     status: (st, g) => ({ big: `${st.hitN}/${st.shown}`, sub: `${st.hitN} of ${st.shown} targets hit (of ${g.n})${g.misses ? `, ${plural(g.misses, 'missed shot')}` : ''}` }),
     done: (st, g, now) => st.shown >= g.n && !st.up.length && `${st.hitN} of ${g.n} pop-ups hit${g.misses ? `, ${plural(g.misses, 'missed shot')}` : ''}.`,
     draw(st, now, P, g) {
@@ -530,6 +549,7 @@ const GAMES = {
           if (threats.length) { st.lost += threats.length; g.event(`round ${st.round}: ${plural(threats.length, 'threat')} not shot`, false); }
           else if (now > st.end && !st.tg.some(t => t.threat)) g.event(`round ${st.round}: held fire on no-shoots`, true);
           live.forEach(t => t.down = now); st.next = now + rnd(1200, 2200);
+          chg(live.map(t => silBox(st.slots[t.slot], st.s)), 320);
         }
         return;
       }
@@ -539,6 +559,7 @@ const GAMES = {
         if (!kinds.some(Boolean) && Math.random() < 0.6) kinds[0] = true;
         st.round++; st.clearAt = 0;
         st.tg = at.map((slot, i) => ({ slot, threat: kinds[i], id: st.round * 10 + i, t0: now, down: 0, flash: -1e9 }));
+        chg(at.map(slot => silBox(st.slots[slot], st.s)), 180);
         const nT = kinds.filter(Boolean).length; st.shown += nT;
         st.end = now + st.per * Math.max(1, nT) + 400;
       }
@@ -546,6 +567,7 @@ const GAMES = {
     shapes(st, now) { return st.tg.filter(t => !t.down && now - t.t0 > 90).map(t => ({ id: t.id, k: 's', x: st.slots[t.slot].x, y: st.slots[t.slot].y, s: st.s })); },
     hit(st, id, now) {
       const t = st.tg.find(t => t.id === id && !t.down); if (!t) return null;
+      chg([silBox(st.slots[t.slot], st.s)], 320);
       if (!t.threat) { t.flash = now; st.bad++; return { label: 'NO-SHOOT hit', bad: true }; }
       t.down = now; st.hitN++; return { label: 'threat down' };
     },
@@ -631,8 +653,7 @@ function checkDone(g, now) {
 function onShot(m) {
   const g = W.game, now = performance.now();
   const { u, cx, cy } = geom(), x = (m.x * cv.width - cx) / u, y = (m.y * cv.height - cy) / u;
-  W.marks.push({ x, y, t: now }); kick();
-  if (!g) { send({ t: 'gres', sid: m.sid, hit: false, label: 'no game on the wall' }); return; }
+  if (!g) { W.marks.push({ x, y, t: now }); chg([[x - 0.02, y - 0.02, x + 0.02, y + 0.02]], 820); kick(); send({ t: 'gres', sid: m.sid, hit: false, label: 'no game on the wall' }); return; }
   // With synced clocks the phone stamps when its camera saw the shot, so relay delays don't matter;
   // otherwise fall back to the arrival time minus the whole measured loop.
   const when = m.tap ? now - 40 : m.at != null && W.camLat != null ? m.at - W.camLat : now - W.lat - (m.age || 0);
@@ -642,8 +663,14 @@ function onShot(m) {
     for (const s of g.snaps) { if (s.t <= when) best = s; else break; }
     sh = best.sh;
   } else sh = gameShapes(g, now);
-  let id = null;
-  for (let i = sh.length - 1; i >= 0; i--) if (shapeHitW(sh[i], x, y)) { id = sh[i].id; break; }
+  let id = null, hitSh = null;
+  for (let i = sh.length - 1; i >= 0; i--) if (shapeHitW(sh[i], x, y)) { id = sh[i].id; hitSh = sh[i]; break; }
+  // Shot mark: on a hit it rides on the target (offset from its center), so a moving target shows the hole
+  // where it was hit instead of a mark left behind in the air.
+  const cur = hitSh && gameShapes(g, now).find(q => q.id === hitSh.id), moving = cur && Math.hypot(cur.x - hitSh.x, cur.y - hitSh.y) > 0.01;
+  W.marks.push(hitSh ? { x, y, t: now, id: hitSh.id, ox: x - hitSh.x, oy: y - hitSh.y } : { x, y, t: now });
+  if (!moving) chg([[x - 0.02, y - 0.02, x + 0.02, y + 0.02]], 820);
+  kick();
   if (m.sight || !g.running) {
     send({ t: 'gres', sid: m.sid, sight: true, hit: id != null, label: id != null ? 'on target' : 'missed' }); return;
   }
@@ -692,14 +719,28 @@ function onSeen(m) {
   if (m.at != null) { const c = m.at - p.T0; if (c > 0 && c < 1000) p.cams.push(c); }   // projector + camera only
 }
 
+// Sight-in: a gray plate (like the game targets) and a dark target; the one to shoot next gets a ring.
+function drawSight() {
+  const P = painter();
+  W.sight.pts.forEach((p, i) => {
+    if (p.k === 'plate') P.circle(p.x, p.y, p.r, GRAY.plate, GRAY.edge);
+    else { P.circle(p.x, p.y, p.r, '#15191D', '#46505A'); P.circle(p.x, p.y, p.r * 0.3, '#262C33', '#46505A'); }
+    if (i === W.sight.cur) P.ring(p.x, p.y, p.r * 1.4, GRAY.bright);
+  });
+}
 function drawGame() {
   const g = W.game, now = performance.now();
   g.def.draw.call(g.def, g.st, now, painter(), g);
 }
 function drawOverlays() {
   const now = performance.now(), { R, u, cx, cy } = geom(), P = painter();
-  W.marks = W.marks.filter(mk => now - mk.t < 700);
-  W.marks.forEach(mk => { ctx.globalAlpha = 1 - (now - mk.t) / 700; P.ring(mk.x, mk.y, 0.018, '#8C8C8C'); P.circle(mk.x, mk.y, 0.005, '#8C8C8C'); ctx.globalAlpha = 1; });
+  W.marks = W.marks.filter(mk => now - mk.t < 800);
+  const live = W.game && W.marks.some(mk => mk.id != null) ? gameShapes(W.game, now) : [];
+  W.marks.forEach(mk => {
+    const q = mk.id != null && live.find(s => s.id === mk.id);
+    if (q) { mk.x = q.x + mk.ox; mk.y = q.y + mk.oy; }
+    ctx.globalAlpha = 1 - (now - mk.t) / 800; P.ring(mk.x, mk.y, 0.018, '#8C8C8C'); P.circle(mk.x, mk.y, 0.005, '#8C8C8C'); ctx.globalAlpha = 1;
+  });
   if (W.probe && W.probe.on) {
     ctx.fillStyle = '#C0C0C0'; ctx.fillRect(cx - R.w * 0.22, cy - R.h * 0.3, R.w * 0.44, R.h * 0.6);
     if (!W.probe.T0) W.probe.T0 = now;

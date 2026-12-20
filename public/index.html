@@ -83,6 +83,8 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
 .code{font:700 22px 'Barlow Condensed','Arial Narrow',sans-serif;letter-spacing:.15em;text-transform:uppercase;width:7em;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 .projAim{padding:16px 14px;border-top:1px solid var(--line)}
 .projAim p{margin:0 0 12px}
+.sight{margin:12px 0 4px;padding:12px 14px;border:1px solid var(--line);border-radius:10px;background:var(--surface)}
+.sight p{margin:0 0 10px;font-size:15px}
 .hidden{display:none!important}
 </style>
 </head>
@@ -202,6 +204,10 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
         <div class="seg rounds hidden" id="gameOptSeg" role="group" aria-label="Game option"></div>
       </div>
     </div>
+    <div id="sightCard" class="sight hidden">
+      <p id="sightMsg"></p>
+      <div class="row"><button class="btn grow" id="sightBtn">Sight in (6 shots)</button><button class="btn ghost" id="sightSkip">Not now</button></div>
+    </div>
     <div class="readout" aria-live="polite"><div id="big">–</div><div id="sub"></div></div>
     <div class="row">
       <button class="btn grow" id="goBtn">Start drill</button>
@@ -224,6 +230,7 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
       <label class="set bullOnly hidden">Target size <output class="ringsOut">4 rings</output>
         <input type="range" class="ringsIn" min="2" max="10" step="1" value="4"></label>
       <p class="note bullOnly hidden">Rings around your bullseye, scored 10 in the bullseye down to 1. Each ring is as wide as the bullseye's radius.</p>
+      <div class="row projOnly hidden" style="margin-top:14px"><button class="btn ghost sm" id="sightAgain">Sight in again</button><span class="note" style="align-self:center">Re-tunes the sensitivity with 6 practice shots.</span></div>
       <label class="set">Time to reset your trigger <output id="resetOut">4s</output>
         <input type="range" id="reset" min="2" max="10" value="4"></label>
       <label class="chk"><input type="checkbox" id="feed"> Show the cropped camera view instead of the drawn target</label>
@@ -419,6 +426,7 @@ function onWallMsg(m) {
     else if (calibrated && cfg.proj) wallSync();            // a reloaded wall page gets the targets back
     if (cfg.proj && !calibrated && video) hintCorner();
   } else if (m.t === 'gres') { onGameRes(m);
+  } else if (m.t === 'chg') { onChg(m);
   } else if (m.t === 'lat') { onLat(m);
   } else if (m.t === 'pong') { onPong(m);
   } else if (m.t === 'drawn') {
@@ -476,6 +484,144 @@ document.querySelectorAll('#layoutSeg button').forEach(b => b.onclick = () => {
   setLayout(b.dataset.layout);
   if (calibrated) selectMode(G.mode);
 });
+
+/* ---------- Wall changes the phone should not read as shots ----------
+   The wall reports where it's about to change by itself (a plate falls, a pop-up rises or drops, a paddle
+   swings, a shot mark appears) and when the camera will see it. For that time the phone relearns those
+   patches each frame instead of comparing them with the old picture. */
+const zones = [], zmArr = new Uint8Array(S * S);
+function zoneMask(now) {
+  for (let k = zones.length - 1; k >= 0; k--) if (now > zones[k].to) zones.splice(k, 1);
+  let any = false;
+  for (const z of zones) if (now >= z.from) { if (!any) { zmArr.fill(0); any = true; } for (let v = z.v0; v <= z.v1; v++) zmArr.fill(1, v * S + z.u0, v * S + z.u1 + 1); }
+  return any ? zmArr : null;
+}
+function onChg(m) {
+  if (!cfg.proj || !drawRect || !calibrated || !Array.isArray(m.b)) return;
+  const now = performance.now(), A = wall.aspect, vis = clock.off != null && m.vis != null ? m.vis - clock.off : now;
+  const from = Math.min(now, vis) - 80, to = Math.max(now, vis) + (m.dur || 300) + 150;
+  const U = fx => Math.round((fx * A - drawRect.x) / drawRect.w * S), V = fy => Math.round((fy - drawRect.y) / drawRect.h * S);
+  m.b.forEach(([x0, y0, x1, y1]) => {
+    const u0 = Math.max(0, U(x0)), u1 = Math.min(S - 1, U(x1)), v0 = Math.max(0, V(y0)), v1 = Math.min(S - 1, V(y1));
+    if (u1 >= u0 && v1 >= v0) zones.push({ u0, u1, v0, v1, from, to });
+  });
+}
+
+/* ---------- Gray-level check (projector) ----------
+   With the camera locked, the wall flashes 4 grays. For each pixel the phone notes how red each gray looks.
+   Projectors and cameras don't keep colors in proportion from dark to bright, so a gray target appearing
+   could read as "redder" and fire like a laser; this per-pixel table cancels that. */
+const LUT_LEVELS = [0, 60, 120, 185];
+let lutOn = false;
+const lutL = new Float32Array(S * S * 4), lutR = new Float32Array(S * S * 4);
+async function grabRect(n) {
+  const acc = new Float32Array(S * S * 3);
+  for (let k = 0; k < n; k++) {
+    if (k) await sleep(45);
+    cropCtx.drawImage(video, bbox.x, bbox.y, bbox.w, bbox.h, 0, 0, crop.w, crop.h);
+    const d = cropCtx.getImageData(0, 0, crop.w, crop.h).data;
+    for (let i = 0; i < S * S; i++) { const j = map[i]; if (j < 0) continue; acc[i * 3] += d[j] / n; acc[i * 3 + 1] += d[j + 1] / n; acc[i * 3 + 2] += d[j + 2] / n; }
+  }
+  return acc;
+}
+async function measureGrays() {
+  lutOn = false;
+  const kg = cfg.wb.kg * 0.5, kb = cfg.wb.kb * 0.5, lv = [];
+  for (const v of LUT_LEVELS) { await wallReq({ t: 'cal', mode: 'gray', v, m: PM }); await sleep(380); lv.push(await grabRect(3)); }
+  const avgR = [0, 0, 0, 0], avgL = [0, 0, 0, 0];
+  for (let i = 0; i < S * S; i++) {
+    let prevL = -1e9;
+    for (let k = 0; k < 4; k++) {
+      const r = lv[k][i * 3], g = lv[k][i * 3 + 1], b = lv[k][i * 3 + 2];
+      let L = Math.max(r, g, b); if (L < prevL + 3) L = prevL + 3; prevL = L;
+      lutL[i * 4 + k] = L; lutR[i * 4 + k] = r - g * kg - b * kb;
+      avgR[k] += lutR[i * 4 + k] / (S * S); avgL[k] += L / (S * S);
+    }
+  }
+  lutOn = true;
+  logd(`gray-level check: grays read ${avgL.map(Math.round).join(' / ')}; redness ${avgR.map(x => (x - avgR[0]).toFixed(0)).join(' / ')} (more than a few means plain grays looked red; now cancelled per pixel)`);
+}
+
+/* ---------- Sight-in (projector) ----------
+   A few practice shots so the app can tune itself to this room, projector and laser: first a quiet moment to
+   measure the background, then shots at a gray plate and a dark target. The sensitivity is set between the
+   background noise and the weakest dot. */
+const SI = { on: false, done: false, phase: '', bar: 99, need: 6, n: 0, cur: 0, pts: [], quiet: [], shots: [], noise: [], t0: 0 };
+SI.frame = (fpk, now) => {
+  if (SI.phase !== 'quiet') return;
+  SI.quiet.push(fpk);
+  if (SI.quiet.length >= 30 && now - SI.t0 > 2200) {
+    const q = SI.quiet.slice().sort((a, b) => a - b);
+    SI.noiseQ = q[Math.floor(q.length * 0.95)]; SI.noise99 = q[Math.floor(q.length * 0.99)];
+    SI.bar = Math.max(12, SI.noise99 * 1.3); SI.phase = 'shots';
+    logd(`sight-in: background redness noise ${SI.noiseQ.toFixed(1)} (95%), ${SI.noise99.toFixed(1)} (99%); listening for dots above ${SI.bar.toFixed(0)}`);
+    sightPrompt();
+  }
+};
+function showSightCard(on, msg) {
+  $('sightCard').classList.toggle('hidden', !on);
+  if (msg) $('sightMsg').textContent = msg;
+}
+function sightPrompt() {
+  const k = SI.cur;
+  wallShow({ t: 'sight', pts: SI.pts, cur: k });
+  setBig(`${SI.n}/${SI.need}`);
+  setSub(`Sight-in: fire at the ${k ? 'dark target on the right' : 'gray plate on the left'} (shot ${SI.n + 1} of ${SI.need}).`);
+}
+function startSight() {
+  if (!cfg.proj || !calibrated || running() || testMode || !video) return;
+  Object.assign(SI, { on: true, phase: 'quiet', t0: performance.now(), quiet: [], shots: [], noise: [], n: 0, cur: 0, bar: 99 });
+  SI.pts = [{ x: -0.4, y: 0, r: 0.1, k: 'plate' }, { x: 0.4, y: 0, r: 0.1, k: 'dark' }];
+  hits = []; $('log').replaceChildren();
+  wallShow({ t: 'sight', pts: SI.pts, cur: -1 });
+  lockTabs(true); $('goBtn').disabled = true; $('sightBtn').textContent = 'Stop sight-in'; showSightCard(true, 'Sight-in running.');
+  setBig('…'); setSub('Sight-in: hold fire for a moment while the app measures the background…');
+  logd('sight-in started');
+}
+function stopSight(msg) {
+  SI.on = false; SI.phase = '';
+  wallShow({ t: 'sight', off: true });
+  lockTabs(false); $('goBtn').disabled = false; $('sightBtn').textContent = 'Sight in (6 shots)';
+  showSightCard(false);
+  const big = $('big').textContent, sub = msg || '';
+  selectMode(G.mode);
+  if (msg) { setBig(big); setSub(sub); }
+}
+// Wall units (1 = height of the watched area, 0,0 at its center) for a rectified point.
+function toWallUnits(x, y) {
+  const X = drawRect.x + x / S * drawRect.w, Y = drawRect.y + y / S * drawRect.h;
+  return [(X - (drawRect.x + drawRect.w / 2)) / drawRect.h, (Y - (drawRect.y + drawRect.h / 2)) / drawRect.h];
+}
+function sightShot(x, y, peak, n, now) {
+  if (SI.phase !== 'shots') { logd(`sight-in: red spot (strength ${peak.toFixed(0)}) before the shots began; counted as background`); SI.quiet.push(peak); return; }
+  const [wx, wy] = toWallUnits(x, y);
+  let best = null, bd = Infinity;
+  SI.pts.forEach(p => { const d = Math.hypot(wx - p.x, wy - p.y); if (d < bd) { bd = d; best = p; } });
+  if (!best || bd > 0.24) { SI.noise.push(peak); logd(`sight-in: red spot away from both targets (strength ${peak.toFixed(0)}); counted as background noise`); return; }
+  SI.shots.push({ k: best.k, peak, n, dx: wx - best.x, dy: wy - best.y });
+  hits.push({ x, y, hit: true, t: now }); render();
+  blip(true); SI.n++;
+  logLine(`Sight ${SI.n}`, `${best.k === 'plate' ? 'gray plate' : 'dark target'}, dot strength ${peak.toFixed(0)}`);
+  logd(`sight-in shot ${SI.n}: ${best.k}, strength ${peak.toFixed(0)}, ${n} px, ${(bd * 100).toFixed(0)}% of the target height from center`);
+  if (SI.n >= SI.need) return finishSight();
+  SI.cur = SI.n % 2; sightPrompt();
+}
+function finishSight() {
+  const P = SI.shots.map(s => s.peak), minPeak = Math.min(...P);
+  const noiseHi = Math.max(SI.noise99 || 0, ...SI.noise.map(v => v * 0.8));
+  const lo = Math.max(10, noiseHi * 1.4), hi = minPeak * 0.55;
+  const bar = lo <= hi ? lo + (hi - lo) * 0.35 : (lo + hi) / 2;
+  const sens = Math.max(30, Math.min(220, Math.round(250 - bar / 0.45)));
+  setSens(sens); saveSens(); SI.done = true;
+  const byK = k => SI.shots.filter(s => s.k === k).map(s => s.peak.toFixed(0)).join(', ') || 'none';
+  logd(`sight-in done: dot strength on the gray plate ${byK('plate')}, on the dark target ${byK('dark')}; background up to ${noiseHi.toFixed(1)}; bar ${Math.max(13.5, bar).toFixed(0)}, sensitivity set to ${sens}`);
+  const ratio = minPeak / Math.max(1, noiseHi);
+  ding();
+  stopSight(lo <= hi
+    ? `Sight-in done. Sensitivity set to ${sens}. Your weakest dot was ${ratio.toFixed(0)}× stronger than the background, so that leaves room on both sides.`
+    : `Sight-in done, but the dots barely stand out from the background (weakest only ${ratio.toFixed(1)}×). Sensitivity set to ${sens} as a compromise. A darker room or a lower Camera brightness will help.`);
+  setBig('Done'); logLine('Sight-in', `sensitivity ${sens}`);
+}
 
 /* ---------- Finding the projection ----------
    The wall shows black, then a white rectangle inset PM from its edges. The difference between the two
@@ -606,7 +752,8 @@ async function projCalibrate() {
   if (!wall.open || !wall.peers) { say('Not connected to the wall page. Open it on the projector computer and connect with its code first.'); return; }
   calBusy = true; $('projFind').disabled = true; $('refindBtn').disabled = true;
   if (running()) finish();
-  calibrated = false; armUntil = 0;
+  calibrated = false; armUntil = 0; lutOn = false; zones.length = 0;
+  if (SI.on) stopSight();
   if (lockDone) { lockDone = false; await unlockCamera(); }
   wall.latOk = false;
   say('Finding the projection. Keep the phone still…');
@@ -666,6 +813,10 @@ async function projCalibrate() {
     logd(`projection found in ${Math.round(performance.now() - t0)}ms: corners ${corners.map(c => c.map(Math.round).join(',')).join('  ')}, fill ${q.fill.toFixed(2)}, contrast ${q.hi.toFixed(0)}, ${q.refined ? 'edges fitted' : 'corner pixels only'} (${q.how}, edge contrast ${q.edge.toFixed(2)})`);
     tpl = null; bull = null; poseMap = p => p.slice();
     cleanCtx.clearRect(0, 0, cleanCv.width, cleanCv.height); sctx.clearRect(0, 0, srcCv.width, srcCv.height);
+    buildMap();
+    say('Found it. Checking how the camera sees grays…');
+    try { await measureGrays(); } catch (e) { logd('gray-level check skipped: ' + e.message); lutOn = false; }
+    await wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
     srcCv.classList.add('hidden'); $('markBar').classList.add('hidden'); $('projAim').classList.add('hidden');
     setLayout(cfg.layout);
     armTarget('Projection found. Fire one sighting shot to check that hits land where you aimed.');
@@ -1773,7 +1924,11 @@ function frame(now) {
       for (let i = 0; i < S * S; i++) if (mask[i]) { const v = bgN[i]; sum += v; n++; if (v > hi) hi = v; if (v < lo) lo = v; }
       logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}`);
       $('hint').textContent = `${armMsg} Watching now. To check where shots land, turn on "Show the cropped camera view" in Settings.`;
-      if (cfg.proj) checkBright(G.mode === 'game' ? 'game preview' : 'targets');
+      if (cfg.proj) {
+        checkBright(G.mode === 'game' ? 'game preview' : 'targets').then(() => {
+          if (!SI.done && calibrated && !running()) showSightCard(true, 'Sight in first? 6 practice shots, 3 on a gray plate and 3 on a dark target. The app measures how your laser shows up in this room and sets the sensitivity for you.');
+        });
+      }
     }
   }
   detect(out, now);
@@ -1791,13 +1946,24 @@ function detect(px, now) {
   // Projector: watch redness only, with the projector's tint cancelled (measured from the flashed white).
   // Moving or changing gray targets then can't fire, and the projector's brightness flicker no longer
   // raises the bar, which is what made projected shots need extra sensitivity before.
-  const pj = cfg.proj, kg = pj ? cfg.wb.kg * 0.5 : 0.5, kb = pj ? cfg.wb.kb * 0.5 : 0.5, pBar = Math.max(10, thr * 0.45);
+  const pj = cfg.proj, kg = pj ? cfg.wb.kg * 0.5 : 0.5, kb = pj ? cfg.wb.kb * 0.5 : 0.5, pBar = SI.on ? SI.bar : Math.max(10, thr * 0.45);
+  const lut = pj && lutOn, zm = pj ? zoneMask(now) : null;
+  let fpk = 0;   // strongest redness change anywhere this frame, over each pixel's own noise (sight-in uses it)
   let cnt = 0, sx = 0, sy = 0, sr = 0, sg = 0, sl = 0, rc = 0, rx = 0, ry = 0, sxx = 0, syy = 0, peak = 0, near = 0, nearI = -1, fN = 0, pk = 0, pkI = -1;
   for (let i = 0; i < S * S; i++) {
     const o = i * 4, r = px[o], g = px[o + 1], b = px[o + 2];
-    const lum = r > g ? (r > b ? r : b) : (g > b ? g : b), red = r - g * kg - b * kb;
+    const lum = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    let red = r - g * kg - b * kb;
+    if (lut) {
+      // Projector: the redness a plain gray of this brightness shows at this pixel (measured per pixel with gray
+      // flashes), so a gray target appearing, falling or moving reads as no change in redness.
+      const q = i * 4, L0 = lutL[q], L1 = lutL[q + 1], L2 = lutL[q + 2], L3 = lutL[q + 3];
+      red -= lum <= L0 ? lutR[q] : lum <= L1 ? lutR[q] + (lutR[q + 1] - lutR[q]) * (lum - L0) / (L1 - L0)
+        : lum <= L2 ? lutR[q + 1] + (lutR[q + 2] - lutR[q + 1]) * (lum - L1) / (L2 - L1)
+        : lum <= L3 ? lutR[q + 2] + (lutR[q + 3] - lutR[q + 2]) * (lum - L2) / (L3 - L2) : lutR[q + 3];
+    }
     if (mask[i]) { sr += r; sg += g; sl += lum; }
-    if (init) { bgL[i] = lum; bgR[i] = red; bgC[i] = r; continue; }
+    if (init || (zm && zm[i])) { bgL[i] = lum; bgR[i] = red; bgC[i] = r; continue; }   // zm: the wall said this patch is changing
     let dL = lum - bgL[i], dR = red - bgR[i];
     bgL[i] += dL * 0.05; bgR[i] += dR * 0.05;
     let fire, str = 0;
@@ -1808,7 +1974,8 @@ function detect(px, now) {
       // max out red, so they aren't boosted.
       const room = 255 - bgC[i]; bgC[i] += (r - bgC[i]) * 0.05;
       if (room < 110 && r >= 245 && dR > 0) dR *= 110 / (room > 31 ? room : 31);
-      fire = !arming && dR > pBar + 2 * bgN[i];
+      const ex = dR - 2 * bgN[i]; if (ex > fpk) fpk = ex;
+      fire = !arming && ex > pBar;
       if (fire) { str = dR; if (dR > peak) peak = dR; }
       else { if (!arming && dR > near) { near = dR; nearI = i; } const n = dR < 0 ? -dR : dR; bgN[i] += (n - bgN[i]) * (arming ? 0.1 : 0.02); }
     } else if (scr) {
@@ -1863,8 +2030,11 @@ function detect(px, now) {
   if (scr && cnt >= 2) {
     spread = Math.sqrt(Math.max(0, sxx / cnt - (sx / cnt) ** 2 + syy / cnt - (sy / cnt) ** 2));
     if (spread > S * 0.05) {
-      if (now - (detect._sc || 0) > 1000) { detect._sc = now; logd(`ignored scattered change (${cnt} px, spread ${spread.toFixed(0)} px): flicker, not a dot`); }
-      cnt = 0;
+      // Projector: a clearly strong, compact spot still counts even if weaker changes show up elsewhere at the
+      // same moment (before, any scatter anywhere threw away a real shot).
+      const strong = pj && clusterAt(fN, pkI) && clus.n >= 3 && clus.n >= cnt * 0.2 && pk >= 1.6 * (pBar + 2 * bgN[pkI]);
+      if (now - (detect._sc || 0) > 1000) { detect._sc = now; logd(`${strong ? 'kept the strong spot in a' : 'ignored'} scattered change (${cnt} px, spread ${spread.toFixed(0)} px)${strong ? '' : ': flicker, not a dot'}`); }
+      cnt = strong ? clus.n : 0;
     }
   }
   // A large change is a lighting change unless it's mostly red and covers well under the whole target.
@@ -1874,7 +2044,9 @@ function detect(px, now) {
     resetBg = true; logd(`big change (${cnt} px, ${Math.round(100 * rc / cnt)}% red), background reset`);
   }
   else if (!init && !flipping && cnt >= 2 && !pending && now - lastShotAt > (gameOn() ? 150 : 600) && (big || clusterAt(fN, pkI))
-           && (now - lastShotAt > 600 || Math.hypot((big ? rx / rc : clus.x) - lastXY[0], (big ? ry / rc : clus.y) - lastXY[1]) > S * 0.12)) {
+           && (now - lastShotAt > (pj ? 1000 : 600) || Math.hypot((big ? rx / rc : clus.x) - lastXY[0], (big ? ry / rc : clus.y) - lastXY[1]) > S * (pj ? 0.08 : 0.12))) {
+    // Projector: nothing counts right at the last shot for 1 s (backup for the wall's change notices: its
+    // reaction there, a shot mark or a falling plate, used to come back as a phantom second shot).
     // In games a second dot far from the last one counts after 150 ms (two shooters on a dueling tree);
     // the same dot still glowing never counts twice.
     const x = big ? rx / rc : clus.x, y = big ? ry / rc : clus.y;
@@ -1882,9 +2054,11 @@ function detect(px, now) {
     if (big) dotQuiet = now + 400;            // let the background catch up after the flash fades
     logd(`${big ? 'large red flash' : 'laser dot'} at ${x.toFixed(0)},${y.toFixed(0)} (${cnt} px${big ? `, ${Math.round(100 * rc / cnt)}% red` : ''}${scr ? `, strength ${peak.toFixed(0)}, spread ${spread.toFixed(1)}, ring ${cfg.target === 'bull' ? ringScore(x, y) : '-'}` : ''})`);
     if (cfg.target === 'box') pending = { x, y, t: now };      // wait briefly to see if the box registers it
+    else if (SI.on) { lastShotAt = now; sightShot(x, y, peak, cnt, now); }
     else { lastShotAt = now; onHit(x, y, now, null); }
   }
   if (pending && now - pending.t > 500) { const p = pending; pending = null; lastShotAt = p.t; onHit(p.x, p.y, p.t, false); }
+  if (SI.on && !init) SI.frame(fpk, now);
 }
 
 // A real laser dot is one tight spot. Count the firing pixels close to the strongest one; stray pixels
@@ -2117,6 +2291,9 @@ function lockTabs(on) {
 }
 
 $('goBtn').onclick = () => running() ? finish() : startDrill();
+$('sightBtn').onclick = () => SI.on ? stopSight('Sight-in stopped. The sensitivity was not changed.') : startSight();
+$('sightSkip').onclick = () => { if (SI.on) stopSight('Sight-in stopped. The sensitivity was not changed.'); SI.done = true; showSightCard(false); };
+$('sightAgain').onclick = () => { if (!running() && calibrated && cfg.proj) startSight(); };
 
 /* ---------- Projector games ----------
    The wall runs the targets (motion, physics, pop-ups) and decides what each shot hit, checking it against
