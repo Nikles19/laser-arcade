@@ -271,7 +271,7 @@ let cropCv = null, cropCtx = null, tpl = null, markBox = null;
 let bgL = new Float32Array(S * S), bgR = new Float32Array(S * S), bgC = new Float32Array(S * S), bgReady = false, resetBg = false;   // bgC: red channel (projector headroom)
 let lastXY = [-1e3, -1e3], tapping = false, probe = null, meanL = 0;
 let calibrated = false, testMode = false, lastShotAt = -1e9, pending = null, settling = false;
-let frames = 0, fpsT = performance.now(), colorM = 0, dotQuiet = 0;
+let fpsNow = 0, frames = 0, fpsT = performance.now(), colorM = 0, dotQuiet = 0;
 let hits = [], bull = null, poseMap = p => p.slice();   // bull: bullseye center and radius in camera pixels at marking time
 const flip = { base: null, count: 0, t0: 0, quietUntil: 0, state: 0 };
 const fireI = new Int32Array(6000), fireS = new Float32Array(6000);   // this frame's firing pixels and their strength
@@ -528,7 +528,56 @@ async function grabRect(n) {
    maxed-out pixel can't get any redder). That's why shots on the gray plate were missed while the dark target
    read fine. The gray-level check shows how bright each wall gray reads in the camera, so the wall's game
    targets are dimmed until the brightest one reads about TONE_TGT of 255, leaving room for the laser. */
-const TOP_GRAY = 168, TONE_TGT = 150, TONE_MIN = 0.3;   // TOP_GRAY: brightest gray the games draw (#A8)
+// TONE_TGT: in the user's Dec 19 test, dots on a plate reading 215–228 were as strong as on the dark target,
+// while a plate at 255 hid them completely; 215 keeps a margin.
+const TOP_GRAY = 168, TONE_TGT = 215, TONE_MIN = 0.3;   // TOP_GRAY: brightest gray the games draw (#A8)
+
+/* Exposure (projector). A laser cartridge's flash is short. The camera only catches it if the flash overlaps
+   the time the shutter is open, and that's exposure time ÷ frame time of each frame. The old lock trusted the
+   exposure the phone reported, which on the user's phone was wrong (it reported 50 ms, then the brightness
+   check cut it to 11.7 ms of a 33 ms frame: open about 35% of the time, so shots were missed at random).
+   Now the exposure is set by measurement: the longest that keeps the projected black at or under BLACK_MAX,
+   up to a whole frame. If room light forces it short, 60 fps is tried, since the same exposure then covers
+   twice as much of each second. */
+const BLACK_MAX = 185;   // the test showed full-strength dots (~150) on a background reading 192–228
+async function applyExpo(E) {
+  try { await track.applyConstraints({ advanced: [{ exposureMode: 'manual', exposureTime: E }] }); return true; } catch (e) { return false; }
+}
+async function tryFps60() {
+  const st = track.getSettings ? track.getSettings() : {}, fps0 = st.frameRate || 30, w = video.videoWidth, h = video.videoHeight;
+  if (fps0 >= 50) return fps0;
+  const ok = await setConstraint({ frameRate: 60 }, 'frame rate 60');
+  await sleep(500);
+  const fps1 = (track.getSettings ? track.getSettings().frameRate : 0) || fps0;
+  if (ok && fps1 >= 50 && video.videoWidth === w && video.videoHeight === h) return fps1;
+  if (ok) { await setConstraint({ frameRate: fps0 }, 'frame rate back'); await sleep(500); }
+  if (video.videoWidth !== w || video.videoHeight !== h) throw new Error('the camera changed picture size; please try again');
+  logd(`60 fps not available at this picture size (got ${Math.round(fps1)}); staying at ${Math.round(fps0)}`);
+  return fps0;
+}
+async function tuneExposure() {
+  cfg.duty = null;
+  if (!expoLock || !track) { logd('exposure: can\'t be set by hand on this phone; how much of the time the camera watches is unknown'); return; }
+  const T0 = 10000 / ((track.getSettings().frameRate) || 30);      // frame time in exposure units (100 µs)
+  const readBlack = async E => { await applyExpo(E); await sleep(300); return grayReads([await grabRect(2)])[0]; };
+  await wallReq({ t: 'cal', mode: 'black', m: PM });
+  const hiE = Math.min(expoLock.max, T0 * 0.95), loE = Math.min(hiE, Math.max(expoLock.min, 5));
+  let best = hiE, b = await readBlack(hiE);
+  if (b > BLACK_MAX) {
+    let lo = loE, hi = hiE; b = await readBlack(lo);
+    if (b <= BLACK_MAX) for (let k = 0; k < 6; k++) { const mid = Math.sqrt(lo * hi), bm = await readBlack(mid); if (bm <= BLACK_MAX) { lo = mid; b = bm; } else hi = mid; }
+    best = lo;
+  }
+  let fps = track.getSettings().frameRate || 30;
+  if (best < 10000 / 60 * 0.95) fps = await tryFps60();
+  const T = 10000 / fps;
+  await applyExpo(best); await sleep(250);
+  expoLock.t = best; expoLock.max = Math.min(expoLock.max, T * 0.97); showExpo(-3, 2, 0.1, 0);
+  cfg.duty = Math.min(1, best / T);
+  logd(`exposure set from the projected black: ${(best / 10).toFixed(1)} ms of each ${(T / 10).toFixed(1)} ms frame (${Math.round(fps)} fps), so the camera watches ${Math.round(cfg.duty * 100)}% of the time; black reads ${Math.round(b)} of 255 (limit ${BLACK_MAX})${b > BLACK_MAX ? '; the room is too bright even at the shortest exposure' : ''}`);
+}
+const dutyNote = () => cfg.duty != null && cfg.duty < 0.85
+  ? ` Room light lets the camera watch only about ${Math.round(cfg.duty * 100)}% of the time, so some shots will be missed. Dim the lights and tap Re-find for better.` : '';
 async function grayPass(levels) {
   const lv = [];
   for (const v of levels) { await wallReq({ t: 'cal', mode: 'gray', v, m: PM }); await sleep(380); lv.push(await grabRect(3)); }
@@ -848,12 +897,14 @@ async function projCalibrate() {
     tpl = null; bull = null; poseMap = p => p.slice();
     cleanCtx.clearRect(0, 0, cleanCv.width, cleanCv.height); sctx.clearRect(0, 0, srcCv.width, srcCv.height);
     buildMap();
-    say('Found it. Checking how the camera sees grays…');
+    say('Found it. Setting the camera…');
+    try { await tuneExposure(); } catch (e) { if (/picture size/.test(e.message)) throw e; logd('exposure setting skipped: ' + e.message); }
+    say('Checking how the camera sees grays…');
     try { await measureGrays(); } catch (e) { logd('gray-level check skipped: ' + e.message); lutOn = false; }
     await wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
     srcCv.classList.add('hidden'); $('markBar').classList.add('hidden'); $('projAim').classList.add('hidden');
     setLayout(cfg.layout);
-    armTarget('Projection found. Fire one sighting shot to check that hits land where you aimed.');
+    armTarget('Projection found. Fire one sighting shot to check that hits land where you aimed.' + dutyNote());
   } catch (e) {
     logd(`projection not found: ${e.message}`);
     wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
@@ -1940,6 +1991,7 @@ function tick(now) {
 function frame(now) {
   frames++;
   if (now - fpsT > 1000) {
+    fpsNow = frames * 1000 / (now - fpsT);
     $('status').textContent = `Camera on, ${Math.round(frames * 1000 / (now - fpsT))} fps` + (calibrated && cfg.target === 'box' ? `, color ${colorM.toFixed(2)}` : '') + (cfg.proj ? (wall.open && wall.peers ? ', wall linked' : ', wall not linked') : '');
     frames = 0; fpsT = now;
   }
@@ -1965,7 +2017,7 @@ function frame(now) {
       armUntil = 0;
       let lo = Infinity, hi = 0, sum = 0, n = 0;
       for (let i = 0; i < S * S; i++) if (mask[i]) { const v = bgN[i]; sum += v; n++; if (v > hi) hi = v; if (v < lo) lo = v; }
-      logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}`);
+      logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}, processing ${Math.round(fpsNow)} frames a second${cfg.duty != null ? `, camera watching ${Math.round(cfg.duty * 100)}% of the time` : ""}`);
       $('hint').textContent = `${armMsg} Watching now. To check where shots land, turn on "Show the cropped camera view" in Settings.`;
       if (cfg.proj) {
         checkBright(G.mode === 'game' ? 'game preview' : 'targets').then(() => {
