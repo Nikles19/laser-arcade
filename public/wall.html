@@ -235,6 +235,7 @@ function onMsg(m) {
     case 'done': W.over = { big: 'DONE', sub: m.sub || '', until: performance.now() + 15000 }; break;
     case 'call': W.call = m.n; break;
     case 'cal': W.cal = m.mode === 'off' ? null : m.mode; W.calV = m.v != null ? m.v : 255; if (m.m) W.m = m.m; W.paired = true; setSt(); break;
+    case 'tone': setTone(m.v); break;
     case 'status': W.big = m.big || ''; W.sub = m.sub || ''; break;
     default: return;
   }
@@ -333,7 +334,14 @@ addEventListener('mousemove', () => { document.body.classList.remove('idle'); cl
    plain grays: the phone watches for red only while these are up, so moving gray targets can't look like a
    laser. Positions are in "wall units": 1 = the height of the watched rectangle, (0,0) at its center. */
 // Kept well below white: a target the camera sees as pure white hides the laser dot on it.
-const GRAY = { plate: '#787878', edge: '#989898', steel: '#4A4A4A', dim: '#2E2E2E', bright: '#A8A8A8', down: '#363636' };
+// The phone dims them further (tone, 0.3–1) until its camera sees the brightest one well below white.
+const GRAY0 = { plate: 0x78, edge: 0x98, steel: 0x4A, dim: 0x2E, bright: 0xA8, down: 0x36, threat: 0x62, inno: 0x1C, innoEdge: 0x92, base: 0x1A, mark: 0x8C };
+const GRAY = {};
+function setTone(t) {
+  W.tone = Math.max(0.2, Math.min(1, +t || 1));
+  for (const k in GRAY0) { const v = Math.round(GRAY0[k] * W.tone); GRAY[k] = `rgb(${v},${v},${v})`; }
+}
+setTone(1);
 function geom() {
   const Wd = cv.width, H = cv.height, m = W.m, R = { x: m * Wd, y: m * H, w: (1 - 2 * m) * Wd, h: (1 - 2 * m) * H };
   return { R, u: R.h, cx: R.x + R.w / 2, cy: R.y + R.h / 2, asp: Wd / H };
@@ -594,7 +602,7 @@ function painter() {
     ellipse(x, y, rx, ry, f, s) { c.beginPath(); c.ellipse(X(x), Y(y), rx * u, Math.max(0.5, ry * u), 0, 0, Math.PI * 2); c.fillStyle = f; c.fill(); if (s) { c.lineWidth = Math.max(2, u * 0.006); c.strokeStyle = s; c.stroke(); } },
     ring(x, y, r, s) { c.beginPath(); c.arc(X(x), Y(y), r * u, 0, Math.PI * 2); c.lineWidth = Math.max(2, u * 0.008); c.strokeStyle = s; c.stroke(); },
     line(x0, y0, x1, y1, s, w) { c.beginPath(); c.moveTo(X(x0), Y(y0)); c.lineTo(X(x1), Y(y1)); c.lineWidth = w * u; c.lineCap = 'round'; c.strokeStyle = s; c.stroke(); },
-    base(x, y, s) { c.fillStyle = '#1A1A1A'; c.fillRect(X(x - 0.5 * s), Y(y + s), s * u, Math.max(2, 0.02 * u)); },
+    base(x, y, s) { c.fillStyle = GRAY.base; c.fillRect(X(x - 0.5 * s), Y(y + s), s * u, Math.max(2, 0.02 * u)); },
     // A silhouette rising from its base: h = 0 (down) to 1 (fully up). Threat: solid, gun in hand. No-shoot: hollow, open hands up.
     sil(x, y, s, h, kind) {
       if (h <= 0.01) return;
@@ -602,12 +610,12 @@ function painter() {
       const k = s * u, poly = Pp => { c.beginPath(); Pp.forEach(([a, b], i) => i ? c.lineTo(a * k, b * k) : c.moveTo(a * k, b * k)); c.closePath(); };
       c.lineWidth = Math.max(2, u * 0.006);
       if (kind === 'threat') {
-        c.fillStyle = '#626262'; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
+        c.fillStyle = GRAY.threat; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
         c.strokeStyle = GRAY.edge; poly(SIL.body); c.stroke(); poly(SIL.head); c.stroke();
         c.fillStyle = GRAY.bright; poly([[0.0, -0.14], [0.44, -0.14], [0.44, 0.0], [0.21, 0.0], [0.18, 0.22], [0.03, 0.22], [0.06, 0.0], [0.0, 0.0]]); c.fill();
       } else {
-        c.fillStyle = '#1C1C1C'; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
-        c.strokeStyle = '#929292'; c.lineWidth = Math.max(3, u * 0.01); poly(SIL.body); c.stroke(); poly(SIL.head); c.stroke();
+        c.fillStyle = GRAY.inno; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
+        c.strokeStyle = GRAY.innoEdge; c.lineWidth = Math.max(3, u * 0.01); poly(SIL.body); c.stroke(); poly(SIL.head); c.stroke();
         c.strokeStyle = GRAY.bright; c.lineWidth = Math.max(3, u * 0.012);
         [-1, 1].forEach(d => { c.beginPath(); c.moveTo(d * 0.42 * k, -0.35 * k); c.lineTo(d * 0.6 * k, -0.85 * k); c.stroke(); c.beginPath(); c.arc(d * 0.62 * k, -0.93 * k, 0.09 * k, 0, Math.PI * 2); c.stroke(); });
       }
@@ -739,7 +747,7 @@ function drawOverlays() {
   W.marks.forEach(mk => {
     const q = mk.id != null && live.find(s => s.id === mk.id);
     if (q) { mk.x = q.x + mk.ox; mk.y = q.y + mk.oy; }
-    ctx.globalAlpha = 1 - (now - mk.t) / 800; P.ring(mk.x, mk.y, 0.018, '#8C8C8C'); P.circle(mk.x, mk.y, 0.005, '#8C8C8C'); ctx.globalAlpha = 1;
+    ctx.globalAlpha = 1 - (now - mk.t) / 800; P.ring(mk.x, mk.y, 0.018, GRAY.mark); P.circle(mk.x, mk.y, 0.005, GRAY.mark); ctx.globalAlpha = 1;
   });
   if (W.probe && W.probe.on) {
     ctx.fillStyle = '#C0C0C0'; ctx.fillRect(cx - R.w * 0.22, cy - R.h * 0.3, R.w * 0.44, R.h * 0.6);

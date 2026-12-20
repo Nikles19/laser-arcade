@@ -277,7 +277,7 @@ const flip = { base: null, count: 0, t0: 0, quietUntil: 0, state: 0 };
 const fireI = new Int32Array(6000), fireS = new Float32Array(6000);   // this frame's firing pixels and their strength
 let learnUntil = 0;   // non-screen targets: a short look at each pixel's normal jitter before watching
 let bgN = new Float32Array(S * S), armUntil = 0, armMsg = '', lockDone = false;   // bgN: per-pixel flicker level (screen mode)
-const cfg = { wb: { kg: 1, kb: 1 }, game: 'plates', gopt: 1, target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
+const cfg = { tone: 1, wb: { kg: 1, kb: 1 }, game: 'plates', gopt: 1, target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
 const mask = new Uint8Array(S * S);
 for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) mask[v * S + u] = Math.hypot(u + .5 - S / 2, v + .5 - S / 2) < S * 0.47 ? 1 : 0;
 let col = {};
@@ -458,7 +458,7 @@ function wallStatus() {
   clearTimeout(wallStatus._t);
   wallStatus._t = setTimeout(() => wallSend({ t: 'status', big: $('big').textContent, sub: $('sub').textContent }), 30);
 }
-function wallSync() { wallShow({ t: 'layout', shapes: shapesMark, rings: cfg.rings }); wallStatus(); }
+function wallSync() { wallSend({ t: 'tone', v: cfg.tone }); wallShow({ t: 'layout', shapes: shapesMark, rings: cfg.rings }); wallStatus(); }
 
 // Watched area on the wall (the flashed rectangle), in wall-height units.
 function projRect() { const A = wall.aspect; return { x: PM * A, y: PM, w: (1 - 2 * PM) * A, h: 1 - 2 * PM }; }
@@ -524,10 +524,44 @@ async function grabRect(n) {
   }
   return acc;
 }
+/* Target dimming (projector): a laser dot can't show on a target the camera already sees as near-white (a
+   maxed-out pixel can't get any redder). That's why shots on the gray plate were missed while the dark target
+   read fine. The gray-level check shows how bright each wall gray reads in the camera, so the wall's game
+   targets are dimmed until the brightest one reads about TONE_TGT of 255, leaving room for the laser. */
+const TOP_GRAY = 168, TONE_TGT = 150, TONE_MIN = 0.3;   // TOP_GRAY: brightest gray the games draw (#A8)
+async function grayPass(levels) {
+  const lv = [];
+  for (const v of levels) { await wallReq({ t: 'cal', mode: 'gray', v, m: PM }); await sleep(380); lv.push(await grabRect(3)); }
+  return lv;
+}
+// How bright each gray reads: 98th percentile of each pixel's brightest channel over the watched area.
+function grayReads(lv) {
+  return lv.map(a => {
+    const s = []; for (let i = 0; i < S * S; i += 3) if (map[i] >= 0) s.push(Math.max(a[i * 3], a[i * 3 + 1], a[i * 3 + 2]));
+    s.sort((x, y) => x - y); return s.length ? s[Math.floor(s.length * 0.98)] : 0;
+  });
+}
+function pickTone(levels, reads) {
+  const m = reads.slice(); for (let k = 1; k < m.length; k++) m[k] = Math.max(m[k], m[k - 1] + 1);
+  if (m[m.length - 1] <= TONE_TGT) return 1;
+  if (m[0] >= TONE_TGT) return TONE_MIN;                 // even black reads bright: room light on the wall
+  let g = levels[0];
+  for (let k = 0; k < m.length - 1; k++) if (m[k + 1] > TONE_TGT) { g = levels[k] + (TONE_TGT - m[k]) / (m[k + 1] - m[k]) * (levels[k + 1] - levels[k]); break; }
+  return Math.max(TONE_MIN, Math.min(1, g / TOP_GRAY));
+}
+async function setTone(t) { cfg.tone = t; await wallReq({ t: 'tone', v: t }); }
 async function measureGrays() {
   lutOn = false;
-  const kg = cfg.wb.kg * 0.5, kb = cfg.wb.kb * 0.5, lv = [];
-  for (const v of LUT_LEVELS) { await wallReq({ t: 'cal', mode: 'gray', v, m: PM }); await sleep(380); lv.push(await grabRect(3)); }
+  let levels = LUT_LEVELS.slice(), lv = await grayPass(levels), reads = grayReads(lv);
+  const tone = pickTone(levels, reads);
+  logd(`gray check: wall grays ${levels.join(' / ')} read ${reads.map(Math.round).join(' / ')} of 255 in the camera (brightest channel); the brightest game target should read about ${TONE_TGT} or less`);
+  if (tone < 0.97) {
+    await setTone(tone);
+    levels = LUT_LEVELS.map(v => Math.round(v * tone));   // re-measure over the grays now actually used
+    lv = await grayPass(levels); reads = grayReads(lv);
+    logd(`target dimming: game targets dimmed to ${Math.round(tone * 100)}% so a laser dot shows on them; wall grays ${levels.join(' / ')} now read ${reads.map(Math.round).join(' / ')}${tone <= TONE_MIN + 0.001 ? ' (as dim as allowed; a darker room will help)' : ''}`);
+  } else { await setTone(1); logd('target dimming: not needed, targets read dark enough'); }
+  const kg = cfg.wb.kg * 0.5, kb = cfg.wb.kb * 0.5;
   const avgR = [0, 0, 0, 0], avgL = [0, 0, 0, 0];
   for (let i = 0; i < S * S; i++) {
     let prevL = -1e9;
@@ -957,6 +991,15 @@ async function checkBright(why) {
     if (!calibrated) return;
     const b = brightLevel();
     if (b.level < 236 && b.clip < 0.002) { logd(`brightness check (${why}): brightest targets read ${b.level} of 255, fine`); return; }
+    // First choice: dim the wall's targets. The camera stays as the gray-level check measured it, so its
+    // per-pixel table stays valid. Only once the targets are as dim as allowed does the camera get darker.
+    if (wall.open && wall.peers && cfg.tone > TONE_MIN + 0.001) {
+      const t = Math.max(TONE_MIN, Math.round(cfg.tone * 80) / 100);
+      logd(`brightness check (${why}): targets read ${b.level} of 255 (${(b.clip * 100).toFixed(1)}% washed out), so a laser dot on them wouldn't show; dimming the wall's targets to ${Math.round(t * 100)}%`);
+      try { await setTone(t); } catch (e) { logd(`target dimming failed: ${e.message}`); }
+      resetBg = true; dotQuiet = performance.now() + 700;
+      continue;
+    }
     if (!canExpo()) { logd(`brightness check (${why}): targets read ${b.level} of 255 (${(b.clip * 100).toFixed(1)}% washed out) and this phone can't turn the camera down; shots on bright targets may be missed`); return; }
     const v = Math.round((expoVal() - 0.7) * 10) / 10;
     if (v < expoMin() - 1e-6) { logd(`brightness check (${why}): targets still read ${b.level} of 255 with the camera as dark as it goes`); return; }
