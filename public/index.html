@@ -261,7 +261,7 @@ let corners = [], drag = null, frozen = false;      // corners in video pixels
 let map = null, bbox = null, crop = null, scaleK = 1;
 let win = { x: 0, y: 0, w: 1, h: 1 }, hwZoom = false;
 let cropCv = null, cropCtx = null, tpl = null, markBox = null;
-let bgL = new Float32Array(S * S), bgR = new Float32Array(S * S), bgReady = false, resetBg = false;
+let bgL = new Float32Array(S * S), bgR = new Float32Array(S * S), bgC = new Float32Array(S * S), bgReady = false, resetBg = false;   // bgC: red channel (projector headroom)
 let lastXY = [-1e3, -1e3], tapping = false, probe = null, meanL = 0;
 let calibrated = false, testMode = false, lastShotAt = -1e9, pending = null, settling = false;
 let frames = 0, fpsT = performance.now(), colorM = 0, dotQuiet = 0;
@@ -481,6 +481,8 @@ document.querySelectorAll('#layoutSeg button').forEach(b => b.onclick = () => {
    The wall shows black, then a white rectangle inset PM from its edges. The difference between the two
    looks is the rectangle; its four corners give the target lock directly (with perspective). This is one
    downscaled, brightness-only look at the whole camera picture, discarded right after, like Re-find. */
+// Tries a few cut-off levels, with and without small side pieces (reflections, glare), and keeps the
+// cleanest rectangle. One fixed setting failed too easily with bloom or a reflection next to the picture.
 function findQuad(A, B, w, h) {
   const n = w * h; let D = new Float32Array(n);
   for (let i = 0; i < n; i++) D[i] = B[i] > A[i] ? B[i] - A[i] : 0;
@@ -488,7 +490,39 @@ function findQuad(A, B, w, h) {
   const smp = []; for (let i = 0; i < n; i += 5) smp.push(D[i]); smp.sort((a, b) => a - b);
   const hi = smp[Math.floor(smp.length * 0.995)];
   if (hi < 20) return { error: 'the white rectangle wasn\'t seen' };
-  const thr = Math.max(12, hi * 0.4), lab = new Int32Array(n), stack = new Int32Array(n), sizes = [0];
+  // Each candidate is judged by its weakest edge: just inside a true edge the picture is bright, just outside
+  // it's dark. A reflection or glare stuck to the picture moves an edge into the bright spill, which fails this.
+  const edgeContrast = pts => {
+    let worst = Infinity;
+    for (let s = 0; s < 4; s++) {
+      const [ax, ay] = pts[s], [bx, by] = pts[(s + 1) % 4], L = Math.hypot(bx - ax, by - ay) || 1;
+      const cx = pts.reduce((a, p) => a + p[0], 0) / 4, cy = pts.reduce((a, p) => a + p[1], 0) / 4;
+      let nx = -(by - ay) / L, ny = (bx - ax) / L; if ((ax - cx) * nx + (ay - cy) * ny < 0) { nx = -nx; ny = -ny; }   // outward
+      let sum = 0, cnt = 0;
+      for (let k = 1; k < 20; k++) {
+        const t = 0.1 + 0.8 * k / 20, x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+        const xi = Math.round(x - nx * 4), yi = Math.round(y - ny * 4), xo = Math.round(x + nx * 4), yo = Math.round(y + ny * 4);
+        if (xo < 0 || yo < 0 || xo >= w || yo >= h || xi < 0 || yi < 0 || xi >= w || yi >= h) continue;
+        sum += D[yi * w + xi] - D[yo * w + xo]; cnt++;
+      }
+      worst = Math.min(worst, cnt ? sum / cnt / hi : 0);
+    }
+    return worst;
+  };
+  let firstErr = null; const cands = [];
+  for (const [frac, solo] of [[0.28, true], [0.4, false], [0.4, true], [0.55, false], [0.55, true], [0.7, true]]) {
+    const q = findQuadAt(D, w, h, hi, frac, solo);
+    if (q.error) { firstErr = firstErr || q.error; continue; }
+    q.how = `cut ${frac}${solo ? ', main piece only' : ''}`; q.edge = edgeContrast(q.pts) - (q.refined ? 0 : 0.05); cands.push(q);
+  }
+  // Among the candidates with (nearly) the clearest edges, take the lowest cut: it sits truest on a soft edge.
+  const top = Math.max(...cands.map(q => q.edge)), best = cands.find(q => q.edge >= top - 0.08);
+  if (best && best.edge < 0.2) return { error: `the picture's edges weren't clear (edge contrast ${best.edge.toFixed(2)}); a reflection or a light next to the picture?` };
+  return best || { error: firstErr };
+}
+function findQuadAt(D, w, h, hi, frac, solo) {
+  const n = w * h;
+  const thr = Math.max(12, hi * frac), lab = new Int32Array(n), stack = new Int32Array(n), sizes = [0];
   for (let i = 0; i < n; i++) {
     if (lab[i] || D[i] < thr) continue;
     const id = sizes.length; let sp = 0, cnt = 0; stack[sp++] = i; lab[i] = id;
@@ -501,7 +535,7 @@ function findQuad(A, B, w, h) {
     }
     sizes.push(cnt);
   }
-  const big = Math.max(...sizes), keep = sizes.map(c => c >= Math.max(30, big * 0.08));
+  const big = Math.max(...sizes), keep = sizes.map(c => solo ? c === big && c > 0 : c >= Math.max(30, big * 0.08));
   const K = new Uint8Array(n); let total = 0, ex = [[1e9, 0, 0], [-1e9, 0, 0], [-1e9, 0, 0], [-1e9, 0, 0]];   // TL, TR, BR, BL
   for (let i = 0; i < n; i++) {
     if (!lab[i] || !keep[lab[i]]) continue;
@@ -591,24 +625,45 @@ async function projCalibrate() {
       }
       acc.rgb = rgb; return acc;
     };
-    await wallReq({ t: 'cal', mode: 'black', m: PM }); await sleep(700); const A = await grab();
-    await wallReq({ t: 'cal', mode: 'white', m: PM }); await sleep(700); const B = await grab();
-    await wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
-    const q = findQuad(A, B, fw, fh);
+    // Waits until the camera's auto exposure has caught up with what the wall shows (brightness stops changing).
+    const settle = async (minMs, maxMs) => {
+      await sleep(minMs);
+      const t1 = performance.now(); let prev = null, steady = 0;
+      while (performance.now() - t1 < maxMs) {
+        let c = scaled(video, 64, 36); const d = c.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, 64, 36).data; c.width = c.height = 0;
+        let m = 0; for (let i = 0; i < d.length; i += 4) m += Math.max(d[i], d[i + 1], d[i + 2]); m /= d.length / 4;
+        if (prev != null && Math.abs(m - prev) < Math.max(1.5, prev * 0.03)) { if (++steady >= 3) break; } else steady = 0;
+        prev = m; await sleep(90);
+      }
+    };
+    let A, B, q;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await wallReq({ t: 'cal', mode: 'black', m: PM }); await settle(400, 1500); A = await grab();
+      await wallReq({ t: 'cal', mode: 'white', m: PM }); await settle(400, 1500); B = await grab();
+      q = findQuad(A, B, fw, fh);
+      if (!q.error) break;
+      logd(`find projection, try ${attempt}: ${q.error}`);
+      if (attempt === 1) { await wallReq({ t: 'cal', mode: 'off' }).catch(() => {}); say('Not found yet. Trying once more, keep still…'); await sleep(300); }
+    }
     // The camera's view of projected white: used to cancel the projector's tint, so a gray picture reads as
     // "not red" and only the laser does.
     if (!q.error) {
-      let sR = 0, sG = 0, sB = 0, n = 0; const th = q.hi * 0.6;
-      for (let i = 0; i < fw * fh; i++) if (B[i] - A[i] > th) { sR += B.rgb[i * 3] - A.rgb[i * 3]; sG += B.rgb[i * 3 + 1] - A.rgb[i * 3 + 1]; sB += B.rgb[i * 3 + 2] - A.rgb[i * 3 + 2]; n++; }
+      let sR = 0, sG = 0, sB = 0, n = 0, clip = 0; const th = q.hi * 0.6;
+      for (let i = 0; i < fw * fh; i++) if (B[i] - A[i] > th) { sR += B.rgb[i * 3] - A.rgb[i * 3]; sG += B.rgb[i * 3 + 1] - A.rgb[i * 3 + 1]; sB += B.rgb[i * 3 + 2] - A.rgb[i * 3 + 2]; n++; if (B[i] >= 250) clip++; }
       const cl = v => Math.max(0.5, Math.min(2, v));
       cfg.wb = n > 50 && sG > 0 && sB > 0 ? { kg: cl(sR / sG), kb: cl(sR / sB) } : { kg: 1, kb: 1 };
-      logd(`projector white seen as R${(sR / n).toFixed(0)} G${(sG / n).toFixed(0)} B${(sB / n).toFixed(0)}; tint correction green ×${cfg.wb.kg.toFixed(2)}, blue ×${cfg.wb.kb.toFixed(2)}`);
+      logd(`projector white seen as R${(sR / n).toFixed(0)} G${(sG / n).toFixed(0)} B${(sB / n).toFixed(0)} (${Math.round(100 * clip / Math.max(1, n))}% at full brightness); tint correction green ×${cfg.wb.kg.toFixed(2)}, blue ×${cfg.wb.kb.toFixed(2)}`);
+      // Lock the camera now, while it is set for the white rectangle. Bright targets then can't wash out to
+      // pure white in the camera, which would hide a laser dot on them (the dot can't make a maxed-out
+      // pixel any redder). Before, the lock came later, set for a dark wall, and every bright target washed out.
+      await lockCamera(true); lockDone = true;
     }
+    await wallReq({ t: 'cal', mode: 'off' }).catch(() => {});
     A.fill(0); B.fill(0); A.rgb.fill(0); B.rgb.fill(0);   // discard the wide look
     if (q.error) throw new Error(q.error);
     const kx = video.videoWidth / fw, ky = video.videoHeight / fh;
     corners = q.pts.map(([x, y]) => [(x + 0.5) * kx, (y + 0.5) * ky]);
-    logd(`projection found in ${Math.round(performance.now() - t0)}ms: corners ${corners.map(c => c.map(Math.round).join(',')).join('  ')}, fill ${q.fill.toFixed(2)}, contrast ${q.hi.toFixed(0)}, ${q.refined ? 'edges fitted' : 'corner pixels only'}`);
+    logd(`projection found in ${Math.round(performance.now() - t0)}ms: corners ${corners.map(c => c.map(Math.round).join(',')).join('  ')}, fill ${q.fill.toFixed(2)}, contrast ${q.hi.toFixed(0)}, ${q.refined ? 'edges fitted' : 'corner pixels only'} (${q.how}, edge contrast ${q.edge.toFixed(2)})`);
     tpl = null; bull = null; poseMap = p => p.slice();
     cleanCtx.clearRect(0, 0, cleanCv.width, cleanCv.height); sctx.clearRect(0, 0, srcCv.width, srcCv.height);
     srcCv.classList.add('hidden'); $('markBar').classList.add('hidden'); $('projAim').classList.add('hidden');
@@ -706,12 +761,58 @@ function setWindow(z) {
 }
 $('zoom').oninput = e => applyZoom(+e.target.value);
 
+function showExpo(min, max, step, v) {
+  document.querySelectorAll('.expoIn').forEach(i => { i.min = min; i.max = max; i.step = step; i.value = v; });
+  document.querySelectorAll('.expoOut').forEach(o => o.textContent = (+v).toFixed(1));
+  document.querySelectorAll('.expoCtl').forEach(x => x.classList.remove('hidden'));
+}
+// Camera brightness in stops. With the projector's exposure locked, it scales the locked exposure time
+// (the lock stays on); otherwise it's the phone's exposure compensation.
+function setExpo(v) {
+  document.querySelectorAll('.expoIn').forEach(i => i.value = v);
+  document.querySelectorAll('.expoOut').forEach(o => o.textContent = (+v).toFixed(1));
+  if (expoLock) {
+    const t = Math.max(expoLock.min, Math.min(expoLock.max, expoLock.t * Math.pow(2, v))), c = { exposureMode: 'manual', exposureTime: t };
+    if (expoLock.iso) c.iso = expoLock.iso;
+    return setConstraint(c, 'exposure').then(cameraChanged);
+  }
+  return setConstraint({ exposureMode: 'continuous', exposureCompensation: v }, 'exposure').then(cameraChanged);
+}
 document.querySelectorAll('.expoIn').forEach(inp => inp.oninput = e => {
   const v = +e.target.value;
   document.querySelectorAll('.expoIn').forEach(i => i.value = v);
   document.querySelectorAll('.expoOut').forEach(o => o.textContent = v.toFixed(1));
-  clearTimeout(inp._t); inp._t = setTimeout(() => setConstraint({ exposureMode: 'continuous', exposureCompensation: v }, 'exposure').then(cameraChanged), 120);
+  clearTimeout(inp._t); inp._t = setTimeout(() => setExpo(v), 120);
 });
+const expoVal = () => +document.querySelector('.expoIn').value;
+const expoMin = () => +document.querySelector('.expoIn').min;
+const canExpo = () => !document.querySelector('.expoIn').classList.contains('hidden') || !!expoLock;
+
+/* Brightness check (projector): if the brightest targets read as washed-out white, a laser dot on them is
+   invisible (it can't make a maxed-out pixel redder). Turn the camera down until they don't. Reads the
+   watched area only. */
+function brightLevel() {
+  const d = workImg.data, hist = new Uint32Array(256);
+  for (let i = 0; i < S * S; i++) { const o = i * 4; hist[Math.max(d[o], d[o + 1], d[o + 2])]++; }
+  let k = 255, n = 0; const want = S * S * 0.004;               // the brightest 0.4% of the area
+  while (k > 0 && n + hist[k] < want) n += hist[k--];
+  let clip = 0; for (let j = 248; j < 256; j++) clip += hist[j];
+  return { level: k, clip: clip / (S * S) };
+}
+async function checkBright(why) {
+  if (!cfg.proj || !video || testMode || !calibrated) return;
+  for (let step = 0; step < 5; step++) {
+    await sleep(step ? 700 : 450);
+    if (!calibrated) return;
+    const b = brightLevel();
+    if (b.level < 236 && b.clip < 0.002) { logd(`brightness check (${why}): brightest targets read ${b.level} of 255, fine`); return; }
+    if (!canExpo()) { logd(`brightness check (${why}): targets read ${b.level} of 255 (${(b.clip * 100).toFixed(1)}% washed out) and this phone can't turn the camera down; shots on bright targets may be missed`); return; }
+    const v = Math.round((expoVal() - 0.7) * 10) / 10;
+    if (v < expoMin() - 1e-6) { logd(`brightness check (${why}): targets still read ${b.level} of 255 with the camera as dark as it goes`); return; }
+    logd(`brightness check (${why}): targets read ${b.level} of 255 (${(b.clip * 100).toFixed(1)}% washed out), so a laser dot on them wouldn't show; camera brightness ${v.toFixed(1)}`);
+    await setExpo(v);
+  }
+}
 
 $('focusBtn').onclick = async () => {
   const fm = caps.focusMode || [];
@@ -1589,14 +1690,15 @@ function armTarget(msg) {
   $('hint').classList.remove('hidden'); $('hint').textContent = msg;
   if (cfg.screen && video) {
     // Screen mode: let auto exposure/focus finish, lock them, then learn how much each pixel flickers before watching.
-    armUntil = performance.now() + 3000; armMsg = msg; lockDone = false; bgN.fill(0);
+    armUntil = performance.now() + 3000; armMsg = msg; if (!cfg.proj) lockDone = false; bgN.fill(0);   // projector: already locked on the white rectangle
     $('hint').textContent = 'Hold still. Locking the camera and learning the screen… 3';
   } else if (video) learnUntil = performance.now() + 1500;
   if (!running()) selectMode(G.mode);
 }
 
 // Freeze exposure, focus and white balance where auto put them, so the picture of the screen stops shifting.
-async function lockCamera() {
+let expoLock = null;   // projector: the exposure locked on the white rectangle; the brightness slider works relative to it
+async function lockCamera(proj) {
   if (!track) return;
   const st = track.getSettings ? track.getSettings() : {}, c = caps || {};
   logd(`before lock: ${JSON.stringify({ exposureMode: st.exposureMode, exposureTime: st.exposureTime, iso: st.iso, focusMode: st.focusMode, focusDistance: st.focusDistance, wb: st.whiteBalanceMode, temp: st.colorTemperature, fps: st.frameRate })}`);
@@ -1604,7 +1706,15 @@ async function lockCamera() {
   let any = false;
   if (c.exposureMode && c.exposureMode.includes('manual') && st.exposureTime) {
     const e = { exposureMode: 'manual', exposureTime: st.exposureTime }; if (st.iso) e.iso = st.iso;
-    any = (await setConstraint(e, 'lock exposure')) || any;
+    const ok = await setConstraint(e, 'lock exposure'); any = ok || any;
+    if (ok && proj) { expoLock = { t: st.exposureTime, iso: st.iso, min: c.exposureTime && c.exposureTime.min || 0, max: c.exposureTime && c.exposureTime.max || 1e9 }; showExpo(-3, 2, 0.1, 0); }
+  }
+  if (proj && !expoLock) {
+    // Can't lock exposure on this phone: auto exposure will brighten up on the dark wall and wash out bright
+    // targets. Turn it down instead, as far as the phone allows (up to 2 stops).
+    const ec = c.exposureCompensation;
+    if (ec && ec.max > ec.min) { const v = Math.max(ec.min, -2); await setConstraint({ exposureMode: 'continuous', exposureCompensation: v }, 'exposure lock not available, darker instead'); showExpo(ec.min, ec.max, ec.step || 0.1, v); }
+    else logd('exposure: this phone can neither lock nor darken the camera; bright targets may wash out and hide the laser');
   }
   if (c.focusMode && c.focusMode.includes('manual') && st.focusDistance != null) any = (await setConstraint({ focusMode: 'manual', focusDistance: st.focusDistance }, 'lock focus')) || any;
   else if (c.focusMode && c.focusMode.includes('single-shot')) any = (await setConstraint({ focusMode: 'single-shot' }, 'lock focus (single-shot)')) || any;
@@ -1616,6 +1726,10 @@ async function lockCamera() {
 }
 async function unlockCamera() {
   if (!track || !caps) return;
+  if (expoLock) {                                   // back to the phone's own exposure setting
+    expoLock = null; const ec = caps.exposureCompensation;
+    if (ec && ec.max > ec.min) showExpo(ec.min, ec.max, ec.step || 0.1, 0); else document.querySelectorAll('.expoCtl').forEach(x => x.classList.add('hidden'));
+  }
   if (caps.exposureMode && caps.exposureMode.includes('continuous')) await setConstraint({ exposureMode: 'continuous' }, 'unlock exposure');
   if (caps.focusMode && caps.focusMode.includes('continuous')) await setConstraint({ focusMode: 'continuous' }, 'unlock focus');
   if (caps.whiteBalanceMode && caps.whiteBalanceMode.includes('continuous')) await setConstraint({ whiteBalanceMode: 'continuous' }, 'unlock white balance');
@@ -1659,6 +1773,7 @@ function frame(now) {
       for (let i = 0; i < S * S; i++) if (mask[i]) { const v = bgN[i]; sum += v; n++; if (v > hi) hi = v; if (v < lo) lo = v; }
       logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}`);
       $('hint').textContent = `${armMsg} Watching now. To check where shots land, turn on "Show the cropped camera view" in Settings.`;
+      if (cfg.proj) checkBright(G.mode === 'game' ? 'game preview' : 'targets');
     }
   }
   detect(out, now);
@@ -1682,11 +1797,17 @@ function detect(px, now) {
     const o = i * 4, r = px[o], g = px[o + 1], b = px[o + 2];
     const lum = r > g ? (r > b ? r : b) : (g > b ? g : b), red = r - g * kg - b * kb;
     if (mask[i]) { sr += r; sg += g; sl += lum; }
-    if (init) { bgL[i] = lum; bgR[i] = red; continue; }
-    const dL = lum - bgL[i], dR = red - bgR[i];
+    if (init) { bgL[i] = lum; bgR[i] = red; bgC[i] = r; continue; }
+    let dL = lum - bgL[i], dR = red - bgR[i];
     bgL[i] += dL * 0.05; bgR[i] += dR * 0.05;
     let fire, str = 0;
     if (pj) {
+      // On a bright target the red channel is already near the top, so a laser can only add a little red
+      // before it maxes out. When a pixel that was already bright is now maxed out in red, scale its change by
+      // how little room it had (up to 3.5×), so a dot on a light-gray plate counts. Moving gray edges never
+      // max out red, so they aren't boosted.
+      const room = 255 - bgC[i]; bgC[i] += (r - bgC[i]) * 0.05;
+      if (room < 110 && r >= 245 && dR > 0) dR *= 110 / (room > 31 ? room : 31);
       fire = !arming && dR > pBar + 2 * bgN[i];
       if (fire) { str = dR; if (dR > peak) peak = dR; }
       else { if (!arming && dR > near) { near = dR; nearI = i; } const n = dR < 0 ? -dR : dR; bgN[i] += (n - bgN[i]) * (arming ? 0.1 : 0.02); }
@@ -2046,6 +2167,7 @@ async function startGame() {
   hits = []; $('log').replaceChildren();
   Object.assign(G, { shots: 0, hitN: 0, shotN: 0 });
   G.phase = 'starting'; $('goBtn').textContent = 'Stop'; lockTabs(true); render();
+  if (video && !testMode) { await checkBright('game targets'); if (G.phase !== 'starting') return; }
   if (video && !testMode) await syncClock();
   if (video && !testMode && !wall.latOk) {
     setBig('…'); setSub('Measuring the delay between the projector and the camera. The wall flashes 4 times. Keep still…');

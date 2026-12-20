@@ -329,7 +329,8 @@ addEventListener('mousemove', () => { document.body.classList.remove('idle'); cl
    landed (now minus the measured camera/projector delay), reacts, and reports back. Everything is drawn in
    plain grays: the phone watches for red only while these are up, so moving gray targets can't look like a
    laser. Positions are in "wall units": 1 = the height of the watched rectangle, (0,0) at its center. */
-const GRAY = { plate: '#8A8A8A', edge: '#B4B4B4', steel: '#4E4E4E', dim: '#2E2E2E', bright: '#D6D6D6', down: '#3A3A3A' };
+// Kept well below white: a target the camera sees as pure white hides the laser dot on it.
+const GRAY = { plate: '#787878', edge: '#989898', steel: '#4A4A4A', dim: '#2E2E2E', bright: '#A8A8A8', down: '#363636' };
 function geom() {
   const Wd = cv.width, H = cv.height, m = W.m, R = { x: m * Wd, y: m * H, w: (1 - 2 * m) * Wd, h: (1 - 2 * m) * H };
   return { R, u: R.h, cx: R.x + R.w / 2, cy: R.y + R.h / 2, asp: Wd / H };
@@ -579,12 +580,12 @@ function painter() {
       const k = s * u, poly = Pp => { c.beginPath(); Pp.forEach(([a, b], i) => i ? c.lineTo(a * k, b * k) : c.moveTo(a * k, b * k)); c.closePath(); };
       c.lineWidth = Math.max(2, u * 0.006);
       if (kind === 'threat') {
-        c.fillStyle = '#6C6C6C'; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
+        c.fillStyle = '#626262'; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
         c.strokeStyle = GRAY.edge; poly(SIL.body); c.stroke(); poly(SIL.head); c.stroke();
         c.fillStyle = GRAY.bright; poly([[0.0, -0.14], [0.44, -0.14], [0.44, 0.0], [0.21, 0.0], [0.18, 0.22], [0.03, 0.22], [0.06, 0.0], [0.0, 0.0]]); c.fill();
       } else {
         c.fillStyle = '#1C1C1C'; poly(SIL.body); c.fill(); poly(SIL.head); c.fill();
-        c.strokeStyle = '#A0A0A0'; c.lineWidth = Math.max(3, u * 0.01); poly(SIL.body); c.stroke(); poly(SIL.head); c.stroke();
+        c.strokeStyle = '#929292'; c.lineWidth = Math.max(3, u * 0.01); poly(SIL.body); c.stroke(); poly(SIL.head); c.stroke();
         c.strokeStyle = GRAY.bright; c.lineWidth = Math.max(3, u * 0.012);
         [-1, 1].forEach(d => { c.beginPath(); c.moveTo(d * 0.42 * k, -0.35 * k); c.lineTo(d * 0.6 * k, -0.85 * k); c.stroke(); c.beginPath(); c.arc(d * 0.62 * k, -0.93 * k, 0.09 * k, 0, Math.PI * 2); c.stroke(); });
       }
@@ -698,7 +699,7 @@ function drawGame() {
 function drawOverlays() {
   const now = performance.now(), { R, u, cx, cy } = geom(), P = painter();
   W.marks = W.marks.filter(mk => now - mk.t < 700);
-  W.marks.forEach(mk => { ctx.globalAlpha = 1 - (now - mk.t) / 700; P.ring(mk.x, mk.y, 0.018, '#C8C8C8'); P.circle(mk.x, mk.y, 0.005, '#C8C8C8'); ctx.globalAlpha = 1; });
+  W.marks.forEach(mk => { ctx.globalAlpha = 1 - (now - mk.t) / 700; P.ring(mk.x, mk.y, 0.018, '#8C8C8C'); P.circle(mk.x, mk.y, 0.005, '#8C8C8C'); ctx.globalAlpha = 1; });
   if (W.probe && W.probe.on) {
     ctx.fillStyle = '#C0C0C0'; ctx.fillRect(cx - R.w * 0.22, cy - R.h * 0.3, R.w * 0.44, R.h * 0.6);
     if (!W.probe.T0) W.probe.T0 = now;
