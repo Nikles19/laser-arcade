@@ -232,7 +232,7 @@ function onMsg(m) {
     case 'latstart': startProbe(); return;
     case 'seen': onSeen(m); return;
     case 'ping': send({ t: 'pong', a: m.a, b: performance.now() }); return;
-    case 'done': W.over = { big: 'DONE', sub: m.sub || '', until: performance.now() + 15000 }; break;
+    case 'done': showOver({ big: 'DONE', sub: m.sub || '', until: performance.now() + 15000 }); break;
     case 'call': W.call = m.n; break;
     case 'cal': W.cal = m.mode === 'off' ? null : m.mode; W.calV = m.v != null ? m.v : 255; if (m.m) W.m = m.m; W.paired = true; setSt(); break;
     case 'tone': setTone(m.v); break;
@@ -547,11 +547,11 @@ const GAMES = {
   // shrinks as soon as it's hit. Timed: after a short break it comes up somewhere else, smaller, and has to
   // be hit before its time runs out.
   shrink: {
-    name: 'Shrinking target', opts: ['No timer', 'Long', 'Normal', 'Short'],
+    name: 'Shrinking target', opts: ['No timer', 'Short', 'Normal', 'Long'],
     R0: 0.2, K: 0.85,
     init(g) {
       const timed = g.opt > 0;
-      return { timed, exp: [0, 6, 4, 2.5][g.opt] * 1000, n: 0, r: this.R0, x: 0, y: 0, up: !timed, t0: g.t0, next: g.t0 + 1200, gone: null, over: '' };
+      return { timed, exp: [0, 2.5, 4, 6][g.opt] * 1000, n: 0, r: this.R0, x: 0, y: 0, up: !timed, t0: g.t0, next: g.t0 + 1200, gone: null, over: '' };
     },
     // Edge tolerance shrinks with the plate, so small rounds stay honest.
     shape(st) { return { id: st.n, k: 'c', x: st.x, y: st.y, r: st.r, tol: Math.min(TOL, st.r * 0.25) }; },
@@ -593,17 +593,12 @@ const GAMES = {
       return st.n ? `${plural(st.n, 'round')} (${why}). Smallest target hit: ${this.pct(st)}% of the starting size.` : `Out in round 1 (${why}).`;
     },
     draw(st, now, P, g) {
-      if (!g.running && !st.over && !g.done) { P.circle(0, 0, this.R0, GRAY.plate, GRAY.edge); P.circle(0, 0, this.R0 * 0.45, null, GRAY.edge); return; }
+      if (!g.running && !st.over && !g.done) { P.bull(0, 0, this.R0); return; }
       const G0 = st.gone, e = G0 ? ease((now - G0.t) / 200) : 1;
-      if (G0 && e < 1 && (st.timed || st.over)) P.circle(G0.x, G0.y, Math.max(0.002, G0.r * (1 - e)), GRAY.plate, GRAY.edge);   // drops away
+      if (G0 && e < 1 && (st.timed || st.over)) P.bull(G0.x, G0.y, Math.max(0.002, G0.r * (1 - e)));   // drops away
       if (st.over) return;
-      if (!st.timed) {                                      // shrinks in place from the old size
-        const r = G0 && e < 1 ? G0.r + (st.r - G0.r) * e : st.r;
-        P.circle(0, 0, r, GRAY.plate, GRAY.edge); if (r > 0.03) P.circle(0, 0, r * 0.45, null, GRAY.edge);
-      } else if (st.up) {
-        const r = st.r * ease((now - st.t0) / 120);
-        if (r > 0.001) { P.circle(st.x, st.y, r, GRAY.plate, GRAY.edge); if (r > 0.03) P.circle(st.x, st.y, r * 0.45, null, GRAY.edge); }
-      }
+      if (!st.timed) P.bull(0, 0, G0 && e < 1 ? G0.r + (st.r - G0.r) * e : st.r);   // shrinks in place from the old size
+      else if (st.up) { const r = st.r * ease((now - st.t0) / 120); if (r > 0.001) P.bull(st.x, st.y, r); }
     }
   },
 
@@ -663,6 +658,17 @@ function painter() {
     rect(x, y, w, h, f) { c.fillStyle = f; c.fillRect(X(x), Y(y), w * u, h * u); },
     circle(x, y, r, f, s) { c.beginPath(); c.arc(X(x), Y(y), r * u, 0, Math.PI * 2); if (f) { c.fillStyle = f; c.fill(); } if (s) { c.lineWidth = Math.max(2, u * 0.006); c.strokeStyle = s; c.stroke(); } },
     ellipse(x, y, rx, ry, f, s) { c.beginPath(); c.ellipse(X(x), Y(y), rx * u, Math.max(0.5, ry * u), 0, 0, Math.PI * 2); c.fillStyle = f; c.fill(); if (s) { c.lineWidth = Math.max(2, u * 0.006); c.strokeStyle = s; c.stroke(); } },
+    // Ringed target, drawn like the drill targets (dark face, thin rings). Rings drop out as it gets small,
+    // and once they'd crowd together it becomes a plain solid dot.
+    bull(x, y, r) {
+      const R = r * u, lw = Math.max(2, cv.height * 0.004), n = Math.min(4, Math.floor(R / Math.max(8, lw * 3)));
+      c.beginPath(); c.arc(X(x), Y(y), R, 0, Math.PI * 2);
+      if (n < 2) { c.fillStyle = '#46505A'; c.fill(); return; }
+      c.fillStyle = '#15191D'; c.fill();
+      c.fillStyle = '#262C33'; c.beginPath(); c.arc(X(x), Y(y), R / n, 0, Math.PI * 2); c.fill();
+      c.strokeStyle = '#46505A';
+      for (let k = n; k >= 1; k--) { c.lineWidth = k === n ? lw * 1.4 : lw; c.beginPath(); c.arc(X(x), Y(y), R * k / n, 0, Math.PI * 2); c.stroke(); }
+    },
     ring(x, y, r, s) { c.beginPath(); c.arc(X(x), Y(y), r * u, 0, Math.PI * 2); c.lineWidth = Math.max(2, u * 0.008); c.strokeStyle = s; c.stroke(); },
     line(x0, y0, x1, y1, s, w) { c.beginPath(); c.moveTo(X(x0), Y(y0)); c.lineTo(X(x1), Y(y1)); c.lineWidth = w * u; c.lineCap = 'round'; c.strokeStyle = s; c.stroke(); },
     base(x, y, s) { c.fillStyle = GRAY.base; c.fillRect(X(x - 0.5 * s), Y(y + s), s * u, Math.max(2, 0.02 * u)); },
@@ -711,12 +717,15 @@ function stepGame(now) {
     checkDone(g, now);
   }
 }
+// The Done banner, in wall units. Its appearing and going are announced so the phone doesn't read them as shots.
+function overBox() { const a = geom().asp; return [-0.36 * a, -0.2, 0.36 * a, 0.2]; }
+function showOver(o) { W.over = o; chg([overBox()], 1500); kick(); }
 function checkDone(g, now) {
   if (!g.running || g.done) return;
   const d = g.def.done.call(g.def, g.st, g, now);
   if (!d) return;
   g.done = true; g.running = false;
-  W.over = { big: 'DONE', sub: d, until: Infinity };
+  showOver({ big: 'DONE', sub: d, until: Infinity });
   const s = g.def.status(g.st, g, now);
   send({ t: 'gres', done: true, summary: d, big: s.big, sub: s.sub, shots: g.shots, hits: g.hits });
 }
@@ -817,12 +826,14 @@ function drawOverlays() {
     if (!W.probe.T0) W.probe.T0 = now;
   }
   if (W.over && now < W.over.until) {
+    // Dim gray text like the targets. It used to be near-white, which the camera sees maxed out and
+    // flickering, so the phone read phantom shots all over the banner once a game ended.
     ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(cx - R.w * 0.36, cy - u * 0.2, R.w * 0.72, u * 0.4);
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#E6E6E6';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = GRAY.bright;
     ctx.font = `700 ${Math.round(u * 0.2)}px 'Barlow Condensed','Arial Narrow',sans-serif`; ctx.fillText(W.over.big, cx, cy - u * 0.05);
-    ctx.font = `600 ${Math.round(u * 0.04)}px Barlow,sans-serif`; ctx.fillStyle = '#B8B8B8';
+    ctx.font = `600 ${Math.round(u * 0.04)}px Barlow,sans-serif`; ctx.fillStyle = GRAY.plate;
     if (W.over.sub) ctx.fillText(W.over.sub, cx, cy + u * 0.11, R.w * 0.7);
-  } else if (W.over) W.over = null;
+  } else if (W.over) { W.over = null; chg([overBox()], 400); }
 }
 
 // Animation loop: runs while a game, a delay check, shot marks or the Done banner need redrawing.

@@ -281,9 +281,9 @@ const dRf = new Float32Array(S * S), dSeen = new Int32Array(S * S), dQ = new Int
 // Dot-shape limits. ring: how much of the dot's strength may show in a ring around it. pair: how much
 // darkening right next to it is allowed (a shift of the picture makes a bright and a dark edge together).
 // minPx: firing pixels a dot needs. Sight-in tunes these to the real dots it sees.
-const LZ_KEY = 'dryfire-dotshape', LZ0 = { ring: 0.3, pair: 0.6, minPx: 2 };
+const LZ_KEY = 'dryfire-dotshape', LZ0 = { ring: 0.3, pair: 0.6, minPx: 2, maxPx: 0 };   // maxPx 0: no size limit until sight-in
 const LZ = { ...LZ0 };
-try { const s = JSON.parse(localStorage.getItem(LZ_KEY) || 'null'); if (s && s.ring > 0 && s.pair > 0 && s.minPx >= 2) Object.assign(LZ, s); } catch (e) {}
+try { const s = JSON.parse(localStorage.getItem(LZ_KEY) || 'null'); if (s && s.ring > 0 && s.pair > 0 && s.minPx >= 1) Object.assign(LZ, s); } catch (e) {}
 let learnUntil = 0;   // non-screen targets: a short look at each pixel's normal jitter before watching
 let bgN = new Float32Array(S * S), armUntil = 0, armMsg = '', lockDone = false;   // bgN: per-pixel flicker level (screen mode)
 const cfg = { tone: 1, wb: { kg: 1, kb: 1 }, game: 'plates', gopt: 1, target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
@@ -658,7 +658,7 @@ function sightPrompt() {
   const k = SI.cur;
   wallShow({ t: 'sight', pts: SI.pts, cur: k });
   setBig(`${SI.n}/${SI.need}`);
-  setSub(`Sight-in: fire at the ${k ? 'dark target on the right' : 'gray plate on the left'} (shot ${SI.n + 1} of ${SI.need}).`);
+  setSub(`Sight-in: fire at the ${k ? 'dark target on the right' : 'gray plate on the left'} (shot ${SI.n + 1} of ${SI.need}). If a shot doesn't register, just fire again: missed shots aren't recorded.`);
 }
 function startSight() {
   if (!cfg.proj || !calibrated || running() || testMode || !video) return;
@@ -690,6 +690,9 @@ function sightShot(x, y, peak, n, now, dot) {
   let best = null, bd = Infinity;
   SI.pts.forEach(p => { const d = Math.hypot(wx - p.x, wy - p.y); if (d < bd) { bd = d; best = p; } });
   if (!best || bd > 0.24) { SI.noise.push(peak); logd(`sight-in: red spot away from both targets (strength ${peak.toFixed(0)}); counted as background noise`); return; }
+  // Only a dot on the target it asked for, close to its center, counts as a sight-in shot. A phantom that
+  // happens to land near either target used to be recorded as one of your shots and skew the settings.
+  if (best !== SI.pts[SI.cur] || bd > 0.16) { logd(`sight-in: red spot (strength ${peak.toFixed(0)}) ${best !== SI.pts[SI.cur] ? `on the ${best.k === 'plate' ? 'gray plate' : 'dark target'}, not the one asked for` : 'at the edge of the target'}; not counted`); return; }
   SI.shots.push({ k: best.k, peak, n, dx: wx - best.x, dy: wy - best.y, dot });
   hits.push({ x, y, hit: true, t: now }); render();
   blip(true); SI.n++;
@@ -699,6 +702,8 @@ function sightShot(x, y, peak, n, now, dot) {
   SI.cur = SI.n % 2; sightPrompt();
 }
 function finishSight() {
+  // Every recorded shot counts, weak ones included: a weak shot is exactly what the settings must not miss.
+  // Phantoms are kept out at the door instead (sightShot takes only dots on the asked-for target).
   const P = SI.shots.map(s => s.peak), minPeak = Math.min(...P);
   const noiseHi = Math.max(SI.noise99 || 0, ...SI.noise.map(v => v * 0.8));
   const lo = Math.max(10, noiseHi * 1.4), hi = minPeak * 0.55;
@@ -707,14 +712,26 @@ function finishSight() {
   setSens(sens); saveSens(); SI.done = true;
   // Dot shape: set the limits from your real dots, with room to spare, so false alarms that don't look like
   // them are dropped without losing shots like the ones just fired.
+  // Your laser's profile: every recorded shot teaches it, the weakest ones most of all, since they set how
+  // little a real dot can look like. Future spots are compared against it (findDot): limits sit outside the
+  // range your dots covered, so shots like these pass and spots that don't look like your laser don't.
   const D = SI.shots.map(s => s.dot).filter(Boolean);
   if (D.length >= 3) {
     const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    const liveBar = Math.max(10, (250 - sens) * 0.45);              // the bar used from now on (sight-in listens lower)
+    const strongLive = D.map(d => d.ex.filter(e => e > liveBar).length);
     LZ.ring = clamp(Math.max(...D.map(d => d.ring)) * 1.5 + 0.05, 0.2, 0.5);
     LZ.pair = clamp(Math.max(...D.map(d => d.pair)) * 1.5 + 0.15, 0.4, 0.9);
-    LZ.minPx = clamp(Math.floor(Math.min(...D.map(d => d.strong)) * 0.4), 2, 5);
+    // Never stricter than your weakest shot: if it only cleared the bar with 1 pixel, 1 pixel is allowed (the
+    // ring, darker-beside and size checks still apply to it).
+    LZ.minPx = clamp(Math.floor(Math.min(...strongLive) * 0.5), 1, 5);
+    LZ.maxPx = clamp(Math.max(...D.map(d => d.n)) * 3 + 10, 30, 2000);
+    // Smallest whole spot (dot plus glow) your laser made at the new bar: a one-pixel blip of sensor noise is
+    // far smaller than even a weak laser dot.
+    const sizeLive = D.map(d => d.ex.filter(e => e > 0.45 * liveBar).length);
+    LZ.minN = clamp(Math.floor(Math.min(...sizeLive) * 0.4), 2, 50);
     try { localStorage.setItem(LZ_KEY, JSON.stringify(LZ)); } catch (e) {}
-    logd(`sight-in dot shape: your dots had ring ${D.map(d => d.ring.toFixed(2)).join(', ')}; darker beside them ${D.map(d => d.pair.toFixed(2)).join(', ')}; px over the bar ${D.map(d => d.strong).join(', ')}. Limits now ring ${LZ.ring.toFixed(2)}, darker beside ${LZ.pair.toFixed(2)}, at least ${LZ.minPx} px`);
+    logd(`sight-in laser profile: ring ${D.map(d => d.ring.toFixed(2)).join(', ')}; darker beside ${D.map(d => d.pair.toFixed(2)).join(', ')}; size ${D.map(d => d.n).join(', ')} px; px over the new bar ${strongLive.join(', ')}. Limits now ring ${LZ.ring.toFixed(2)}, darker beside ${LZ.pair.toFixed(2)}, at least ${LZ.minPx} px over the bar, size ${LZ.minN}–${LZ.maxPx} px`);
   }
   const byK = k => SI.shots.filter(s => s.k === k).map(s => s.peak.toFixed(0)).join(', ') || 'none';
   logd(`sight-in done: dot strength on the gray plate ${byK('plate')}, on the dark target ${byK('dark')}; background up to ${noiseHi.toFixed(1)}; bar ${Math.max(13.5, bar).toFixed(0)}, sensitivity set to ${sens}`);
@@ -2037,7 +2054,7 @@ function frame(now) {
       armUntil = 0;
       let lo = Infinity, hi = 0, sum = 0, n = 0;
       for (let i = 0; i < S * S; i++) if (mask[i]) { const v = bgN[i]; sum += v; n++; if (v > hi) hi = v; if (v < lo) lo = v; }
-      logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}, processing ${Math.round(fpsNow)} frames a second${cfg.proj ? `, dot shape limits ring ${LZ.ring.toFixed(2)} / darker beside ${LZ.pair.toFixed(2)} / ${LZ.minPx} px` : ''}${cfg.duty != null ? `, camera watching ${Math.round(cfg.duty * 100)}% of the time` : ""}`);
+      logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}, processing ${Math.round(fpsNow)} frames a second${cfg.proj ? `, dot shape limits ring ${LZ.ring.toFixed(2)} / darker beside ${LZ.pair.toFixed(2)} / ${LZ.minPx} px over the bar / size ${LZ.minN || 1}–${LZ.maxPx || 'any'} px` : ''}${cfg.duty != null ? `, camera watching ${Math.round(cfg.duty * 100)}% of the time` : ""}`);
       $('hint').textContent = `${armMsg} Watching now. To check where shots land, turn on "Show the cropped camera view" in Settings.`;
       if (cfg.proj) {
         checkBright(G.mode === 'game' ? 'game preview' : 'targets').then(() => {
@@ -2156,7 +2173,7 @@ function detect(px, now) {
   // Projector: judge each red spot on its own shape (see findDot) instead of the whole frame. Before, any
   // scattered change anywhere (a nudge of the phone, projector flicker) threw away a real shot at the same
   // moment, and any 2 adjacent pixels that got redder counted, wherever they were.
-  const ready = !init && !flipping && cnt >= 2 && !pending && now - lastShotAt > (gameOn() ? 150 : 600);
+  const ready = !init && !flipping && cnt >= (pj ? 1 : 2) && !pending && now - lastShotAt > (gameOn() ? 150 : 600);
   const dot = pj && ready && cnt <= S * S * 0.25 ? findDot(fN, pBar, now) : null;
   if (!init && !flipping && tooBig && (cnt > S * S * 0.25 || (pj ? !dot : rc < cnt * 0.6))) {
     resetBg = true; logd(`big change (${cnt} px, ${Math.round(100 * rc / cnt)}% red), background reset`);
@@ -2217,10 +2234,12 @@ function findDot(fN, pBar, now) {
     if (seed < 0) break;
     const su = seed % S, sv = (seed / S) | 0;
     let qh = 0, qt = 0, strong = 0, sw = 0, wx = 0, wy = 0, peak = 0, spill = false;
+    const ex = loose ? [] : null;              // sight-in: each pixel's strength over its own noise, for the profile
     dQ[qt++] = seed; dSeen[seed] = gen;
     while (qh < qt) {
       const i = dQ[qh++], u = i % S, v = (i / S) | 0, d = dRf[i];
       sw += d; wx += u * d; wy += v * d; if (d > peak) peak = d; if (d > pBar + 2 * bgN[i]) strong++;
+      if (ex) ex.push(d - 2 * bgN[i]);
       for (let dv = -1; dv <= 1; dv++) for (let du = -1; du <= 1; du++) {
         const uu = u + du, vv = v + dv; if (uu < 0 || vv < 0 || uu >= S || vv >= S) continue;
         const j = vv * S + uu; if (dSeen[j] === gen) continue;
@@ -2243,8 +2262,11 @@ function findDot(fN, pBar, now) {
       if (d < -0.45 * (pBar + 2 * bgN[j])) neg -= d;
     }
     const ring = ringN ? ringSum / ringN / peak : 0, pair = neg / sw;
-    const res = { x: cx, y: cy, n, strong, peak, ring, pair, why: `${strong} px over the bar, ring ${ring.toFixed(2)}, darker beside it ${pair.toFixed(2)}` };
+    const res = { x: cx, y: cy, n, strong, peak, ring, pair, ex, why: `${n} px, ${strong} over the bar, ring ${ring.toFixed(2)}, darker beside it ${pair.toFixed(2)}` };
+    const maxPx = loose ? Infinity : LZ.maxPx || Infinity;
     const no = spill ? `too large (over ${RMAX * 2} px across): a lighting or picture change` : strong < minPx ? `only ${strong} px over the bar (needs ${minPx})`
+      : !loose && n < (LZ.minN || 0) ? `smaller than your laser's dot (${n} px; needs ${LZ.minN}): sensor noise`
+      : n > maxPx ? `much bigger than your laser's dot (${n} px; sight-in saw up to ${Math.round((maxPx - 10) / 3)})`
       : ring > ringMax ? `its surroundings changed too (ring ${ring.toFixed(2)}, limit ${ringMax.toFixed(2)}): flicker or a lighting change`
       : pair > pairMax ? `an edge beside it got darker (${pair.toFixed(2)}, limit ${pairMax.toFixed(2)}): the picture shifted on the camera` : '';
     if (!no) return res;
@@ -2487,8 +2509,8 @@ const GAME_DEF = {
   swinger: { name: 'Swinger', opts: ['Slow', 'Medium', 'Fast'], rounds: 'shots', desc: 'A plate swings like a pendulum.' },
   popups: { name: 'Pop-ups', opts: ['Short', 'Normal', 'Long'], rounds: 'targets', desc: 'Targets pop up one at a time and drop if you don\'t hit them in time.', optLbl: 'How long each stays up' },
   sns: { name: 'Shoot / no-shoot', opts: ['Short', 'Normal', 'Long'], rounds: 'rounds', desc: 'One target pops up at a time. Solid gray with a gun: shoot. Hollow with open hands: don\'t. It stays up until it\'s shot or time runs out.', optLbl: 'Time per target' },
-  shrink: { name: 'Shrinking target', opts: ['No timer', 'Long', 'Normal', 'Short'], optLbl: 'Timer', desc: 'One target that gets 15% smaller every round. One miss and the run is over: how many rounds can you go?',
-    optDesc: ['It stays in the middle and shrinks as soon as you hit it.', 'After a short break it comes up somewhere else, smaller. Hit it within 6 seconds.', 'After a short break it comes up somewhere else, smaller. Hit it within 4 seconds.', 'After a short break it comes up somewhere else, smaller. Hit it within 2.5 seconds.'] }
+  shrink: { name: 'Shrinking target', opts: ['No timer', 'Short', 'Normal', 'Long'], optLbl: 'Timer', desc: 'One target that gets 15% smaller every round. One miss and the run is over: how many rounds can you go?',
+    optDesc: ['It stays in the middle and shrinks as soon as you hit it.', 'After a short break it comes up somewhere else, smaller. Hit it within 2.5 seconds.', 'After a short break it comes up somewhere else, smaller. Hit it within 4 seconds.', 'After a short break it comes up somewhere else, smaller. Hit it within 6 seconds.'] }
 };
 cfg.gopts = { tree: 0, slider: 1, swinger: 1, popups: 1, sns: 1, shrink: 0 };
 const gopt = () => GAME_DEF[cfg.game].opts ? cfg.gopts[cfg.game] : 0;
@@ -2564,6 +2586,7 @@ function onGameRes(m) {
   if (m.sub != null) setSub(m.sub);
   if (m.done) {
     G.phase = 'done'; ding();
+    dotQuiet = Math.max(dotQuiet, performance.now() + 1200);   // backup for the wall's notice: the Done banner is coming up
     setBig('Done'); setSub(m.summary); logLine('Done', m.summary);
     $('goBtn').textContent = 'Start game'; lockTabs(false);
     const d = GAME_DEF[cfg.game];
