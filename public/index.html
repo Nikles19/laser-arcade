@@ -200,6 +200,7 @@ label.chk input{accent-color:var(--laser);width:18px;height:18px}
           <button data-game="swinger" aria-pressed="false">Swinger</button>
           <button data-game="popups" aria-pressed="false">Pop-ups</button>
           <button data-game="sns" aria-pressed="false">Shoot / no-shoot</button>
+          <button data-game="shrink" aria-pressed="false">Shrinking target</button>
         </div>
         <div class="seg rounds hidden" id="gameOptSeg" role="group" aria-label="Game option"></div>
       </div>
@@ -275,6 +276,14 @@ let fpsNow = 0, frames = 0, fpsT = performance.now(), colorM = 0, dotQuiet = 0;
 let hits = [], bull = null, poseMap = p => p.slice();   // bull: bullseye center and radius in camera pixels at marking time
 const flip = { base: null, count: 0, t0: 0, quietUntil: 0, state: 0 };
 const fireI = new Int32Array(6000), fireS = new Float32Array(6000);   // this frame's firing pixels and their strength
+// Projector: this frame's redness change per pixel (NaN where it isn't being compared), for the dot-shape check.
+const dRf = new Float32Array(S * S), dSeen = new Int32Array(S * S), dQ = new Int32Array(S * S); let dGen = 0;
+// Dot-shape limits. ring: how much of the dot's strength may show in a ring around it. pair: how much
+// darkening right next to it is allowed (a shift of the picture makes a bright and a dark edge together).
+// minPx: firing pixels a dot needs. Sight-in tunes these to the real dots it sees.
+const LZ_KEY = 'dryfire-dotshape', LZ0 = { ring: 0.3, pair: 0.6, minPx: 2 };
+const LZ = { ...LZ0 };
+try { const s = JSON.parse(localStorage.getItem(LZ_KEY) || 'null'); if (s && s.ring > 0 && s.pair > 0 && s.minPx >= 2) Object.assign(LZ, s); } catch (e) {}
 let learnUntil = 0;   // non-screen targets: a short look at each pixel's normal jitter before watching
 let bgN = new Float32Array(S * S), armUntil = 0, armMsg = '', lockDone = false;   // bgN: per-pixel flicker level (screen mode)
 const cfg = { tone: 1, wb: { kg: 1, kb: 1 }, game: 'plates', gopt: 1, target: 'box', proj: false, layout: 'round3', screen: false, rings: 4, thr: 80, flipThr: 0.2, reps: 5, resetMs: 4000, feed: false, debug: false, tap: false };
@@ -675,17 +684,17 @@ function toWallUnits(x, y) {
   const X = drawRect.x + x / S * drawRect.w, Y = drawRect.y + y / S * drawRect.h;
   return [(X - (drawRect.x + drawRect.w / 2)) / drawRect.h, (Y - (drawRect.y + drawRect.h / 2)) / drawRect.h];
 }
-function sightShot(x, y, peak, n, now) {
+function sightShot(x, y, peak, n, now, dot) {
   if (SI.phase !== 'shots') { logd(`sight-in: red spot (strength ${peak.toFixed(0)}) before the shots began; counted as background`); SI.quiet.push(peak); return; }
   const [wx, wy] = toWallUnits(x, y);
   let best = null, bd = Infinity;
   SI.pts.forEach(p => { const d = Math.hypot(wx - p.x, wy - p.y); if (d < bd) { bd = d; best = p; } });
   if (!best || bd > 0.24) { SI.noise.push(peak); logd(`sight-in: red spot away from both targets (strength ${peak.toFixed(0)}); counted as background noise`); return; }
-  SI.shots.push({ k: best.k, peak, n, dx: wx - best.x, dy: wy - best.y });
+  SI.shots.push({ k: best.k, peak, n, dx: wx - best.x, dy: wy - best.y, dot });
   hits.push({ x, y, hit: true, t: now }); render();
   blip(true); SI.n++;
   logLine(`Sight ${SI.n}`, `${best.k === 'plate' ? 'gray plate' : 'dark target'}, dot strength ${peak.toFixed(0)}`);
-  logd(`sight-in shot ${SI.n}: ${best.k}, strength ${peak.toFixed(0)}, ${n} px, ${(bd * 100).toFixed(0)}% of the target height from center`);
+  logd(`sight-in shot ${SI.n}: ${best.k}, strength ${peak.toFixed(0)}, ${n} px, ${(bd * 100).toFixed(0)}% of the target height from center${dot ? `, ${dot.why}` : ''}`);
   if (SI.n >= SI.need) return finishSight();
   SI.cur = SI.n % 2; sightPrompt();
 }
@@ -696,6 +705,17 @@ function finishSight() {
   const bar = lo <= hi ? lo + (hi - lo) * 0.35 : (lo + hi) / 2;
   const sens = Math.max(30, Math.min(220, Math.round(250 - bar / 0.45)));
   setSens(sens); saveSens(); SI.done = true;
+  // Dot shape: set the limits from your real dots, with room to spare, so false alarms that don't look like
+  // them are dropped without losing shots like the ones just fired.
+  const D = SI.shots.map(s => s.dot).filter(Boolean);
+  if (D.length >= 3) {
+    const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+    LZ.ring = clamp(Math.max(...D.map(d => d.ring)) * 1.5 + 0.05, 0.2, 0.5);
+    LZ.pair = clamp(Math.max(...D.map(d => d.pair)) * 1.5 + 0.15, 0.4, 0.9);
+    LZ.minPx = clamp(Math.floor(Math.min(...D.map(d => d.strong)) * 0.4), 2, 5);
+    try { localStorage.setItem(LZ_KEY, JSON.stringify(LZ)); } catch (e) {}
+    logd(`sight-in dot shape: your dots had ring ${D.map(d => d.ring.toFixed(2)).join(', ')}; darker beside them ${D.map(d => d.pair.toFixed(2)).join(', ')}; px over the bar ${D.map(d => d.strong).join(', ')}. Limits now ring ${LZ.ring.toFixed(2)}, darker beside ${LZ.pair.toFixed(2)}, at least ${LZ.minPx} px`);
+  }
   const byK = k => SI.shots.filter(s => s.k === k).map(s => s.peak.toFixed(0)).join(', ') || 'none';
   logd(`sight-in done: dot strength on the gray plate ${byK('plate')}, on the dark target ${byK('dark')}; background up to ${noiseHi.toFixed(1)}; bar ${Math.max(13.5, bar).toFixed(0)}, sensitivity set to ${sens}`);
   const ratio = minPeak / Math.max(1, noiseHi);
@@ -2017,7 +2037,7 @@ function frame(now) {
       armUntil = 0;
       let lo = Infinity, hi = 0, sum = 0, n = 0;
       for (let i = 0; i < S * S; i++) if (mask[i]) { const v = bgN[i]; sum += v; n++; if (v > hi) hi = v; if (v < lo) lo = v; }
-      logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}, processing ${Math.round(fpsNow)} frames a second${cfg.duty != null ? `, camera watching ${Math.round(cfg.duty * 100)}% of the time` : ""}`);
+      logd(`screen armed: flicker avg ${(sum / n).toFixed(1)}, max ${hi.toFixed(0)}, threshold ${cfg.thr}, processing ${Math.round(fpsNow)} frames a second${cfg.proj ? `, dot shape limits ring ${LZ.ring.toFixed(2)} / darker beside ${LZ.pair.toFixed(2)} / ${LZ.minPx} px` : ''}${cfg.duty != null ? `, camera watching ${Math.round(cfg.duty * 100)}% of the time` : ""}`);
       $('hint').textContent = `${armMsg} Watching now. To check where shots land, turn on "Show the cropped camera view" in Settings.`;
       if (cfg.proj) {
         checkBright(G.mode === 'game' ? 'game preview' : 'targets').then(() => {
@@ -2058,7 +2078,7 @@ function detect(px, now) {
         : lum <= L3 ? lutR[q + 2] + (lutR[q + 3] - lutR[q + 2]) * (lum - L2) / (L3 - L2) : lutR[q + 3];
     }
     if (mask[i]) { sr += r; sg += g; sl += lum; }
-    if (init || (zm && zm[i])) { bgL[i] = lum; bgR[i] = red; bgC[i] = r; continue; }   // zm: the wall said this patch is changing
+    if (init || (zm && zm[i])) { bgL[i] = lum; bgR[i] = red; bgC[i] = r; dRf[i] = NaN; continue; }   // zm: the wall said this patch is changing
     let dL = lum - bgL[i], dR = red - bgR[i];
     bgL[i] += dL * 0.05; bgR[i] += dR * 0.05;
     let fire, str = 0;
@@ -2069,6 +2089,7 @@ function detect(px, now) {
       // max out red, so they aren't boosted.
       const room = 255 - bgC[i]; bgC[i] += (r - bgC[i]) * 0.05;
       if (room < 110 && r >= 245 && dR > 0) dR *= 110 / (room > 31 ? room : 31);
+      dRf[i] = dR;
       const ex = dR - 2 * bgN[i]; if (ex > fpk) fpk = ex;
       fire = !arming && ex > pBar;
       if (fire) { str = dR; if (dR > peak) peak = dR; }
@@ -2122,34 +2143,37 @@ function detect(px, now) {
   }
   // Screen: a real dot is one compact spot. Changes scattered across the target are flicker or moiré.
   let spread = 0;
-  if (scr && cnt >= 2) {
+  if (scr && !pj && cnt >= 2) {
     spread = Math.sqrt(Math.max(0, sxx / cnt - (sx / cnt) ** 2 + syy / cnt - (sy / cnt) ** 2));
     if (spread > S * 0.05) {
-      // Projector: a clearly strong, compact spot still counts even if weaker changes show up elsewhere at the
-      // same moment (before, any scatter anywhere threw away a real shot).
-      const strong = pj && clusterAt(fN, pkI) && clus.n >= 3 && clus.n >= cnt * 0.2 && pk >= 1.6 * (pBar + 2 * bgN[pkI]);
-      if (now - (detect._sc || 0) > 1000) { detect._sc = now; logd(`${strong ? 'kept the strong spot in a' : 'ignored'} scattered change (${cnt} px, spread ${spread.toFixed(0)} px)${strong ? '' : ': flicker, not a dot'}`); }
-      cnt = strong ? clus.n : 0;
+      if (now - (detect._sc || 0) > 1000) { detect._sc = now; logd(`ignored scattered change (${cnt} px, spread ${spread.toFixed(0)} px): flicker, not a dot`); }
+      cnt = 0;
     }
   }
   // A large change is a lighting change unless it's mostly red and covers well under the whole target.
   // A laser seen from far away, or glowing on white paper, can easily cover more than 3% of the target.
-  const big = cnt > S * S * 0.03;
-  if (!init && !flipping && big && (cnt > S * S * 0.25 || rc < cnt * 0.6)) {
+  const tooBig = cnt > S * S * 0.03, big = tooBig && !pj;
+  // Projector: judge each red spot on its own shape (see findDot) instead of the whole frame. Before, any
+  // scattered change anywhere (a nudge of the phone, projector flicker) threw away a real shot at the same
+  // moment, and any 2 adjacent pixels that got redder counted, wherever they were.
+  const ready = !init && !flipping && cnt >= 2 && !pending && now - lastShotAt > (gameOn() ? 150 : 600);
+  const dot = pj && ready && cnt <= S * S * 0.25 ? findDot(fN, pBar, now) : null;
+  if (!init && !flipping && tooBig && (cnt > S * S * 0.25 || (pj ? !dot : rc < cnt * 0.6))) {
     resetBg = true; logd(`big change (${cnt} px, ${Math.round(100 * rc / cnt)}% red), background reset`);
   }
-  else if (!init && !flipping && cnt >= 2 && !pending && now - lastShotAt > (gameOn() ? 150 : 600) && (big || clusterAt(fN, pkI))
-           && (now - lastShotAt > (pj ? 1000 : 600) || Math.hypot((big ? rx / rc : clus.x) - lastXY[0], (big ? ry / rc : clus.y) - lastXY[1]) > S * (pj ? 0.08 : 0.12))) {
+  else if (ready && (pj ? dot : (big || clusterAt(fN, pkI)))
+           && (now - lastShotAt > (pj ? 1000 : 600) || Math.hypot((pj ? dot.x : big ? rx / rc : clus.x) - lastXY[0], (pj ? dot.y : big ? ry / rc : clus.y) - lastXY[1]) > S * (pj ? 0.08 : 0.12))) {
     // Projector: nothing counts right at the last shot for 1 s (backup for the wall's change notices: its
     // reaction there, a shot mark or a falling plate, used to come back as a phantom second shot).
     // In games a second dot far from the last one counts after 150 ms (two shooters on a dueling tree);
     // the same dot still glowing never counts twice.
-    const x = big ? rx / rc : clus.x, y = big ? ry / rc : clus.y;
+    const x = pj ? dot.x : big ? rx / rc : clus.x, y = pj ? dot.y : big ? ry / rc : clus.y;
+    if (pj) { cnt = dot.n; peak = dot.peak; }
     lastXY = [x, y];
     if (big) dotQuiet = now + 400;            // let the background catch up after the flash fades
-    logd(`${big ? 'large red flash' : 'laser dot'} at ${x.toFixed(0)},${y.toFixed(0)} (${cnt} px${big ? `, ${Math.round(100 * rc / cnt)}% red` : ''}${scr ? `, strength ${peak.toFixed(0)}, spread ${spread.toFixed(1)}, ring ${cfg.target === 'bull' ? ringScore(x, y) : '-'}` : ''})`);
+    logd(`${big ? 'large red flash' : 'laser dot'} at ${x.toFixed(0)},${y.toFixed(0)} (${cnt} px${big ? `, ${Math.round(100 * rc / cnt)}% red` : ''}${pj ? `, strength ${peak.toFixed(0)}, ${dot.why}` : scr ? `, strength ${peak.toFixed(0)}, spread ${spread.toFixed(1)}, ring ${cfg.target === 'bull' ? ringScore(x, y) : '-'}` : ''})`);
     if (cfg.target === 'box') pending = { x, y, t: now };      // wait briefly to see if the box registers it
-    else if (SI.on) { lastShotAt = now; sightShot(x, y, peak, cnt, now); }
+    else if (SI.on) { lastShotAt = now; sightShot(x, y, peak, cnt, now, dot); }
     else { lastShotAt = now; onHit(x, y, now, null); }
   }
   if (pending && now - pending.t > 500) { const p = pending; pending = null; lastShotAt = p.t; onHit(p.x, p.y, p.t, false); }
@@ -2172,6 +2196,65 @@ function clusterAt(fN, pkI) {
     return false;
   }
   clus.x = x / n; clus.y = y / n; clus.n = n; return true;
+}
+
+/* Projector: is one of this frame's red spots a real laser dot? Tries the strongest few. Each spot is grown
+   from its strongest pixel through neighbours that changed at least 45% of their own bar, then checked for
+   what a laser dot has and the false alarms didn't:
+   - it's small and stands alone: a ring just outside it stayed calm. Projector flicker, a color band from the
+     projector's refresh, or a light changing brightens a whole patch, ring included;
+   - nothing right beside it got darker. When the picture shifts on the camera (the phone, the tripod or the
+     lens stabilizer moved a hair), edges get redder on one side and darker on the other;
+   - it has at least LZ.minPx pixels over the bar.
+   Returns { x, y, n, peak, ring, pair, why } or null. */
+function findDot(fN, pBar, now) {
+  const gen = ++dGen, loose = SI.on, ringMax = loose ? 0.7 : LZ.ring, pairMax = loose ? 1.2 : LZ.pair, minPx = loose ? 2 : LZ.minPx;
+  const RMAX = 24;
+  let rej = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    let seed = -1, best = -Infinity;
+    for (let k = 0; k < fN; k++) { const i = fireI[k]; if (dSeen[i] !== gen && fireS[k] > best) { best = fireS[k]; seed = i; } }
+    if (seed < 0) break;
+    const su = seed % S, sv = (seed / S) | 0;
+    let qh = 0, qt = 0, strong = 0, sw = 0, wx = 0, wy = 0, peak = 0, spill = false;
+    dQ[qt++] = seed; dSeen[seed] = gen;
+    while (qh < qt) {
+      const i = dQ[qh++], u = i % S, v = (i / S) | 0, d = dRf[i];
+      sw += d; wx += u * d; wy += v * d; if (d > peak) peak = d; if (d > pBar + 2 * bgN[i]) strong++;
+      for (let dv = -1; dv <= 1; dv++) for (let du = -1; du <= 1; du++) {
+        const uu = u + du, vv = v + dv; if (uu < 0 || vv < 0 || uu >= S || vv >= S) continue;
+        const j = vv * S + uu; if (dSeen[j] === gen) continue;
+        if (!(dRf[j] >= 0.45 * (pBar + 2 * bgN[j]))) continue;
+        if (Math.abs(uu - su) > RMAX || Math.abs(vv - sv) > RMAX) { spill = true; continue; }
+        dSeen[j] = gen; dQ[qt++] = j;
+      }
+    }
+    const n = qt, cx = wx / sw, cy = wy / sw;
+    let rc = 0;
+    for (let k = 0; k < n; k++) { const i = dQ[k], du = i % S - cx, dv = ((i / S) | 0) - cy, d2 = du * du + dv * dv; if (d2 > rc) rc = d2; }
+    rc = Math.sqrt(rc);
+    const rIn = rc + 3, rOut = rc + 10, rIn2 = rIn * rIn, rOut2 = rOut * rOut;
+    let ringSum = 0, ringN = 0, neg = 0;
+    const u0 = Math.max(0, Math.floor(cx - rOut)), u1 = Math.min(S - 1, Math.ceil(cx + rOut)), v0 = Math.max(0, Math.floor(cy - rOut)), v1 = Math.min(S - 1, Math.ceil(cy + rOut));
+    for (let v = v0; v <= v1; v++) for (let u = u0; u <= u1; u++) {
+      const du = u - cx, dv = v - cy, d2 = du * du + dv * dv; if (d2 > rOut2) continue;
+      const j = v * S + u, d = dRf[j]; if (d !== d) continue;           // NaN: not compared this frame
+      if (d2 > rIn2) { ringSum += d > 0 ? d : 0; ringN++; }
+      if (d < -0.45 * (pBar + 2 * bgN[j])) neg -= d;
+    }
+    const ring = ringN ? ringSum / ringN / peak : 0, pair = neg / sw;
+    const res = { x: cx, y: cy, n, strong, peak, ring, pair, why: `${strong} px over the bar, ring ${ring.toFixed(2)}, darker beside it ${pair.toFixed(2)}` };
+    const no = spill ? `too large (over ${RMAX * 2} px across): a lighting or picture change` : strong < minPx ? `only ${strong} px over the bar (needs ${minPx})`
+      : ring > ringMax ? `its surroundings changed too (ring ${ring.toFixed(2)}, limit ${ringMax.toFixed(2)}): flicker or a lighting change`
+      : pair > pairMax ? `an edge beside it got darker (${pair.toFixed(2)}, limit ${pairMax.toFixed(2)}): the picture shifted on the camera` : '';
+    if (!no) return res;
+    if (!rej) rej = { res, no };
+  }
+  if (rej && now - (findDot._t || 0) > 500) {
+    findDot._t = now;
+    logd(`ignored red spot at ${rej.res.x.toFixed(0)},${rej.res.y.toFixed(0)} (${rej.res.n} px, strength ${rej.res.peak.toFixed(0)}): ${rej.no}`);
+  }
+  return null;
 }
 
 function onFlip(t, dm) {
@@ -2403,9 +2486,11 @@ const GAME_DEF = {
   slider: { name: 'Slider', opts: ['Slow', 'Medium', 'Fast'], rounds: 'shots', desc: 'A plate slides back and forth.' },
   swinger: { name: 'Swinger', opts: ['Slow', 'Medium', 'Fast'], rounds: 'shots', desc: 'A plate swings like a pendulum.' },
   popups: { name: 'Pop-ups', opts: ['Short', 'Normal', 'Long'], rounds: 'targets', desc: 'Targets pop up one at a time and drop if you don\'t hit them in time.', optLbl: 'How long each stays up' },
-  sns: { name: 'Shoot / no-shoot', opts: ['Short', 'Normal', 'Long'], rounds: 'rounds', desc: 'Targets pop up in groups. Solid gray with a gun: shoot. Hollow with open hands: don\'t. A round stays up until the threats are down or time runs out.', optLbl: 'Time per threat' }
+  sns: { name: 'Shoot / no-shoot', opts: ['Short', 'Normal', 'Long'], rounds: 'rounds', desc: 'One target pops up at a time. Solid gray with a gun: shoot. Hollow with open hands: don\'t. It stays up until it\'s shot or time runs out.', optLbl: 'Time per target' },
+  shrink: { name: 'Shrinking target', opts: ['No timer', 'Long', 'Normal', 'Short'], optLbl: 'Timer', desc: 'One target that gets 15% smaller every round. One miss and the run is over: how many rounds can you go?',
+    optDesc: ['It stays in the middle and shrinks as soon as you hit it.', 'After a short break it comes up somewhere else, smaller. Hit it within 6 seconds.', 'After a short break it comes up somewhere else, smaller. Hit it within 4 seconds.', 'After a short break it comes up somewhere else, smaller. Hit it within 2.5 seconds.'] }
 };
-cfg.gopts = { tree: 0, slider: 1, swinger: 1, popups: 1, sns: 1 };
+cfg.gopts = { tree: 0, slider: 1, swinger: 1, popups: 1, sns: 1, shrink: 0 };
 const gopt = () => GAME_DEF[cfg.game].opts ? cfg.gopts[cfg.game] : 0;
 const gameMode = () => cfg.proj && G.mode === 'game';
 const gameOn = () => gameMode() && G.phase === 'game';
@@ -2482,7 +2567,7 @@ function onGameRes(m) {
     setBig('Done'); setSub(m.summary); logLine('Done', m.summary);
     $('goBtn').textContent = 'Start game'; lockTabs(false);
     const d = GAME_DEF[cfg.game];
-    saveSession({ mode: 'game', at: Date.now(), name: d.name + (cfg.game === 'tree' ? ` (${d.opts[gopt()].toLowerCase()})` : ''), summary: m.summary });
+    saveSession({ mode: 'game', at: Date.now(), name: d.name + (cfg.game === 'tree' || cfg.game === 'shrink' ? ` (${d.opts[gopt()].toLowerCase()})` : ''), summary: m.summary });
   }
   render();
 }

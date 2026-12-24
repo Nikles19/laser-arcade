@@ -359,7 +359,7 @@ function inPolyW(x, y, P) {
 // A shot within this distance (wall units) of a plate's edge still counts: covers small mapping errors.
 const TOL = 0.012;
 function shapeHitW(sh, x, y) {
-  if (sh.k === 'c') return Math.hypot(x - sh.x, y - sh.y) <= sh.r + TOL;
+  if (sh.k === 'c') return Math.hypot(x - sh.x, y - sh.y) <= sh.r + (sh.tol != null ? sh.tol : TOL);
   const u = (x - sh.x) / sh.s, v = (y - sh.y) / sh.s, t = TOL / sh.s;
   for (const [du, dv] of [[0, 0], [t, 0], [-t, 0], [0, t], [0, -t]]) if (inPolyW(u + du, v + dv, SIL.body) || inPolyW(u + du, v + dv, SIL.head)) return true;
   return false;
@@ -543,9 +543,73 @@ const GAMES = {
     }
   },
 
+  // One plate that gets smaller every round; a miss ends the run. No timer: it stays in the middle and
+  // shrinks as soon as it's hit. Timed: after a short break it comes up somewhere else, smaller, and has to
+  // be hit before its time runs out.
+  shrink: {
+    name: 'Shrinking target', opts: ['No timer', 'Long', 'Normal', 'Short'],
+    R0: 0.2, K: 0.85,
+    init(g) {
+      const timed = g.opt > 0;
+      return { timed, exp: [0, 6, 4, 2.5][g.opt] * 1000, n: 0, r: this.R0, x: 0, y: 0, up: !timed, t0: g.t0, next: g.t0 + 1200, gone: null, over: '' };
+    },
+    // Edge tolerance shrinks with the plate, so small rounds stay honest.
+    shape(st) { return { id: st.n, k: 'c', x: st.x, y: st.y, r: st.r, tol: Math.min(TOL, st.r * 0.25) }; },
+    place(st, g) {
+      const mx = g.asp / 2 - st.r - 0.05, my = 0.5 - st.r - 0.05;
+      let x = 0, y = 0;
+      for (let k = 0; k < 20; k++) { x = rnd(-mx, mx); y = rnd(-my, my); if (!st.gone || Math.hypot(x - st.gone.x, y - st.gone.y) > 0.3) break; }
+      st.x = x; st.y = y;
+    },
+    step(st, dt, now, g) {
+      if (!g.running || st.over) return;
+      if (!st.timed) return;
+      if (st.up && now - st.t0 > st.exp) {
+        st.up = false; st.over = 'time ran out'; st.gone = { x: st.x, y: st.y, r: st.r, t: now };
+        chg([[st.x - st.r, st.y - st.r, st.x + st.r, st.y + st.r]], 320);
+        g.event(`round ${st.n + 1}: time ran out`, false);
+      } else if (!st.up && now >= st.next) {
+        this.place(st, g); st.up = true; st.t0 = now;
+        chg([[st.x - st.r, st.y - st.r, st.x + st.r, st.y + st.r]], 200);
+      }
+    },
+    shapes(st, now) { return st.up && !st.over && now - st.t0 > 90 ? [this.shape(st)] : []; },
+    hit(st, id, now) {
+      if (!st.up || id !== st.n) return null;
+      const old = { x: st.x, y: st.y, r: st.r, t: now };
+      chg([[old.x - old.r, old.y - old.r, old.x + old.r, old.y + old.r]], 320);
+      st.n++; st.r = this.R0 * Math.pow(this.K, st.n); st.gone = old;
+      if (st.timed) { st.up = false; st.next = now + rnd(1000, 2200); }
+      else st.t0 = now + 160;                               // shrinks in place; not hittable while it does
+      return { label: `round ${st.n} hit` };
+    },
+    pct: st => Math.round(100 * Math.pow(0.85, Math.max(0, st.n - 1))),
+    status(st, g) {
+      return { big: String(st.n), sub: st.n ? `${plural(st.n, 'round')} cleared, next target ${Math.round(100 * st.r / this.R0)}% of the starting size` : 'Round 1: hit the target' };
+    },
+    done(st, g) {
+      const why = st.over || (g.misses ? 'missed' : '');
+      if (!why) return false;
+      return st.n ? `${plural(st.n, 'round')} (${why}). Smallest target hit: ${this.pct(st)}% of the starting size.` : `Out in round 1 (${why}).`;
+    },
+    draw(st, now, P, g) {
+      if (!g.running && !st.over && !g.done) { P.circle(0, 0, this.R0, GRAY.plate, GRAY.edge); P.circle(0, 0, this.R0 * 0.45, null, GRAY.edge); return; }
+      const G0 = st.gone, e = G0 ? ease((now - G0.t) / 200) : 1;
+      if (G0 && e < 1 && (st.timed || st.over)) P.circle(G0.x, G0.y, Math.max(0.002, G0.r * (1 - e)), GRAY.plate, GRAY.edge);   // drops away
+      if (st.over) return;
+      if (!st.timed) {                                      // shrinks in place from the old size
+        const r = G0 && e < 1 ? G0.r + (st.r - G0.r) * e : st.r;
+        P.circle(0, 0, r, GRAY.plate, GRAY.edge); if (r > 0.03) P.circle(0, 0, r * 0.45, null, GRAY.edge);
+      } else if (st.up) {
+        const r = st.r * ease((now - st.t0) / 120);
+        if (r > 0.001) { P.circle(st.x, st.y, r, GRAY.plate, GRAY.edge); if (r > 0.03) P.circle(st.x, st.y, r * 0.45, null, GRAY.edge); }
+      }
+    }
+  },
+
   sns: {
     name: 'Shoot / no-shoot', opts: ['Short', 'Normal', 'Long'], rounds: 'rounds',
-    init(g) { return { slots: slots(g.asp), s: 0.2, tg: [], round: 0, next: g.t0 + 1200, end: 0, clearAt: 0, shown: 0, hitN: 0, bad: 0, lost: 0, per: [2.5, 4, 6][g.opt] * 1000 }; },
+    init(g) { return { slots: slots(g.asp), s: 0.2, tg: [], round: 0, last: -1, next: g.t0 + 1200, end: 0, clearAt: 0, shown: 0, hitN: 0, bad: 0, lost: 0, per: [2.5, 4, 6][g.opt] * 1000 }; },
     step(st, dt, now, g) {
       if (!g.running) return;
       st.tg = st.tg.filter(t => !(t.down && now - t.down > 260));
@@ -555,17 +619,16 @@ const GAMES = {
         if (!threats.length && st.tg.some(t => t.threat) && !st.clearAt) st.clearAt = now + 500;
         if (now > st.end || (st.clearAt && now > st.clearAt)) {
           if (threats.length) { st.lost += threats.length; g.event(`round ${st.round}: ${plural(threats.length, 'threat')} not shot`, false); }
-          else if (now > st.end && !st.tg.some(t => t.threat)) g.event(`round ${st.round}: held fire on no-shoots`, true);
+          else if (now > st.end && !st.tg.some(t => t.threat)) g.event(`round ${st.round}: held fire on the no-shoot`, true);
           live.forEach(t => t.down = now); st.next = now + rnd(1200, 2200);
           chg(live.map(t => silBox(st.slots[t.slot], st.s)), 320);
         }
         return;
       }
       if (!st.tg.length && st.round < g.n && now >= st.next) {
-        const k = 1 + Math.floor(Math.random() * 3), at = pickSlots(st.slots.length, k);
-        const kinds = at.map(() => Math.random() < 0.6);
-        if (!kinds.some(Boolean) && Math.random() < 0.6) kinds[0] = true;
-        st.round++; st.clearAt = 0;
+        // One target per round: with a trigger to reset after every shot, groups couldn't be shot in time.
+        const at = pickSlots(st.slots.length, 1, [st.last]), kinds = [Math.random() < 0.7];
+        st.last = at[0]; st.round++; st.clearAt = 0;
         st.tg = at.map((slot, i) => ({ slot, threat: kinds[i], id: st.round * 10 + i, t0: now, down: 0, flash: -1e9 }));
         chg(at.map(slot => silBox(st.slots[slot], st.s)), 180);
         const nT = kinds.filter(Boolean).length; st.shown += nT;
@@ -576,7 +639,7 @@ const GAMES = {
     hit(st, id, now) {
       const t = st.tg.find(t => t.id === id && !t.down); if (!t) return null;
       chg([silBox(st.slots[t.slot], st.s)], 320);
-      if (!t.threat) { t.flash = now; st.bad++; return { label: 'NO-SHOOT hit', bad: true }; }
+      if (!t.threat) { t.flash = now; st.bad++; if (!st.clearAt) st.clearAt = now + 500; return { label: 'NO-SHOOT hit', bad: true }; }
       t.down = now; st.hitN++; return { label: 'threat down' };
     },
     status: (st, g) => ({ big: `${st.hitN}/${st.shown}`, sub: `Threats ${st.hitN} of ${st.shown}, no-shoots hit ${st.bad}, round ${st.round} of ${g.n}` }),
